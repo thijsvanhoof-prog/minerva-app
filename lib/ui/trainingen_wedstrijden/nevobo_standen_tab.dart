@@ -1,16 +1,25 @@
+import '../../utils/dutch_weekday.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:minerva_app/ui/notifications/notification_service.dart';
+import 'package:minerva_app/ui/components/top_message.dart';
+import 'package:minerva_app/ui/components/app_back_button.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:minerva_app/ui/components/glass_card.dart';
+import 'package:minerva_app/ui/components/app_filter_chip.dart';
+import 'package:minerva_app/ui/components/team_code_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:minerva_app/ui/app_colors.dart';
 import 'package:minerva_app/ui/display_name_overrides.dart'
     show applyDisplayNameOverrides, unknownUserName;
 import 'package:minerva_app/ui/trainingen_wedstrijden/match_task_roles.dart';
+import 'package:minerva_app/ui/trainingen_wedstrijden/match_key.dart';
+import 'package:minerva_app/ui/trainingen_wedstrijden/match_info_row.dart';
 import 'package:minerva_app/ui/trainingen_wedstrijden/match_travel.dart';
+import 'package:minerva_app/ui/trainingen_wedstrijden/minerva_match_summary.dart';
 import 'package:minerva_app/ui/trainingen_wedstrijden/nevobo_api.dart';
 
 class NevoboStandenTab extends StatefulWidget {
@@ -44,6 +53,9 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
 
   /// Accordion state: only one expanded at a time.
   final Set<String> _expandedTeamCodes = {};
+
+  bool _showTeamDirectory = true;
+  String? _selectedTeamCode;
 
   /// Per team: show all upcoming matches, or only next 3.
   final Map<String, bool> _showAllUpcomingByTeam = {};
@@ -167,101 +179,7 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
     TextStyle? style,
     String? teamCode,
   }) {
-    final base =
-        style ??
-        const TextStyle(
-          color: AppColors.onBackground,
-          fontWeight: FontWeight.w800,
-        );
-    const sep = ' - ';
-    final parts = summary.split(sep);
-    if (parts.isEmpty) return Text(summary, style: base);
-
-    final minervaSegmentCount = parts
-        .where((p) => p.toLowerCase().contains('minerva'))
-        .length;
-    final isInternalMinervaMatch = minervaSegmentCount >= 2;
-
-    if (teamCode != null && teamCode.trim().isNotEmpty) {
-      final spans = <InlineSpan>[];
-      var anyExactMatch = false;
-      for (var i = 0; i < parts.length; i++) {
-        if (i > 0) spans.add(TextSpan(text: sep, style: base));
-        final segment = parts[i].trim();
-        final highlight =
-            _segmentMatchesTeamCode(segment, teamCode) ||
-            (isInternalMinervaMatch &&
-                segment.toLowerCase().contains('minerva'));
-        if (highlight) anyExactMatch = true;
-        spans.add(
-          TextSpan(
-            text: parts[i],
-            style: highlight
-                ? base.copyWith(
-                    color: AppColors.primary,
-                    fontWeight: FontWeight.w900,
-                  )
-                : base,
-          ),
-        );
-      }
-      // Fallback: als exacte teamcode niet matcht, highlight alsnog eerste "Minerva"-segment.
-      if (!anyExactMatch) {
-        spans.clear();
-        var highlighted = false;
-        for (var i = 0; i < parts.length; i++) {
-          if (i > 0) spans.add(TextSpan(text: sep, style: base));
-          final raw = parts[i];
-          final isMinervaSegment =
-              !highlighted && raw.toLowerCase().contains('minerva');
-          if (isMinervaSegment) highlighted = true;
-          spans.add(
-            TextSpan(
-              text: raw,
-              style: isMinervaSegment
-                  ? base.copyWith(
-                      color: AppColors.primary,
-                      fontWeight: FontWeight.w900,
-                    )
-                  : base,
-            ),
-          );
-        }
-      }
-      return RichText(
-        text: TextSpan(style: base, children: spans),
-        overflow: TextOverflow.ellipsis,
-        maxLines: 2,
-      );
-    }
-
-    final lower = summary.toLowerCase();
-    final idx = lower.indexOf('minerva');
-    if (idx < 0) return Text(summary, style: base);
-    final endIdx = summary.indexOf(sep, idx) >= 0
-        ? summary.indexOf(sep, idx)
-        : summary.length;
-    final before = summary.substring(0, idx);
-    final mid = summary.substring(idx, endIdx);
-    final after = summary.substring(endIdx);
-    return RichText(
-      text: TextSpan(
-        style: base,
-        children: [
-          if (before.isNotEmpty) TextSpan(text: before),
-          TextSpan(
-            text: mid,
-            style: base.copyWith(
-              color: AppColors.primary,
-              fontWeight: FontWeight.w900,
-            ),
-          ),
-          if (after.isNotEmpty) TextSpan(text: after),
-        ],
-      ),
-      overflow: TextOverflow.ellipsis,
-      maxLines: 2,
-    );
+    return MinervaMatchSummary(summary, style: style);
   }
 
   // Render a set score like "25-20" with Minerva's points in orange.
@@ -308,7 +226,7 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
   String _formatDateTime(DateTime dt) {
     final d = dt.toLocal();
     String two(int v) => v.toString().padLeft(2, '0');
-    return '${two(d.day)}-${two(d.month)}-${d.year} ${two(d.hour)}:${two(d.minute)}';
+    return '${dutchWeekday(d)} ${two(d.day)}-${two(d.month)}-${d.year} ${two(d.hour)}:${two(d.minute)}';
   }
 
   String _matchKey({required String teamCode, required DateTime start}) {
@@ -378,10 +296,11 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
     return map;
   }
 
-  Future<void> _loadRefereesForMatchKeys(List<String> keys) async {
-    if (keys.isEmpty) return;
+  Future<void> _loadRefereesForMatches(List<MatchKeyTarget> matches) async {
+    if (matches.isEmpty) return;
+    final keys = matches.map((m) => m.matchKey).toSet().toList();
     try {
-      final linksRes = await _selectMatchTaskLinksForKeys(keys);
+      final linksRes = await _selectMatchTaskLinksForMatches(matches);
       final linkRows = (linksRes as List<dynamic>).cast<Map<String, dynamic>>();
 
       final refereeTaskIdByKey = <String, int>{};
@@ -389,8 +308,13 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
       final tweedeScheidsrechterTaskIdByKey = <String, int>{};
       final taskIds = <int>{};
       for (final row in linkRows) {
-        final key = (row['match_key'] ?? '').toString();
-        if (key.isEmpty) continue;
+        final key = resolveLocalMatchKey(
+          matches: matches,
+          rowKey: (row['match_key'] ?? '').toString(),
+          teamCode: row['team_code']?.toString(),
+          startsAt: row['starts_at'],
+        );
+        if (key == null) continue;
         final fluitenTaskId = taskIdFromLinkRow(row, kMatchTaskRoleFluiten);
         final tellenTaskId = taskIdFromLinkRow(row, kMatchTaskRoleTellen);
         final tweedeTaskId = taskIdFromLinkRow(
@@ -471,18 +395,27 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
     }
   }
 
-  Future<Object> _selectMatchTaskLinksForKeys(List<String> keys) async {
+  Future<Object> _selectMatchTaskLinksForMatches(
+    List<MatchKeyTarget> matches,
+  ) async {
+    final starts = matches.map((m) => m.start.toUtc()).toList()..sort();
+    final from = starts.first.subtract(const Duration(minutes: 5));
+    final through = starts.last.add(const Duration(minutes: 5));
     try {
       return await _client
           .from('nevobo_home_matches')
           .select(kNevoboHomeMatchesTaskKeySelectColumns)
-          .inFilter('match_key', keys);
+          .gte('starts_at', from.toIso8601String())
+          .lte('starts_at', through.toIso8601String())
+          .limit(2000);
     } catch (e) {
       if (!isMissingTweedeScheidsrechterColumn(e)) rethrow;
       return await _client
           .from('nevobo_home_matches')
           .select(kNevoboHomeMatchesTaskKeySelectColumnsLegacy)
-          .inFilter('match_key', keys);
+          .gte('starts_at', from.toIso8601String())
+          .lte('starts_at', through.toIso8601String())
+          .limit(2000);
     }
   }
 
@@ -495,27 +428,13 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
     int selected,
   ) {
     final isSelected = selected == value;
-    return Material(
-      color: isSelected ? AppColors.primary : Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        onTap: () {
-          setState(() => _modeByTeamCode[team.code] = value);
-          if (value != 0) _ensureMatchesLoaded(team);
-        },
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: isSelected ? Colors.white : AppColors.textSecondary,
-            ),
-          ),
-        ),
-      ),
+    return AppFilterChip(
+      label: label,
+      selected: isSelected,
+      onSelected: (_) {
+        setState(() => _modeByTeamCode[team.code] = value);
+        if (value != 0) _ensureMatchesLoaded(team);
+      },
     );
   }
 
@@ -717,20 +636,26 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
         team: team,
       );
       final now = DateTime.now();
-      final upcomingKeys = matches
+      final upcomingMatches = matches
           .where((m) {
             final start = m.start;
             if (start == null) return false;
             return start.isAfter(now.subtract(const Duration(hours: 2)));
           })
-          .map((m) => _matchKey(teamCode: code, start: m.start!))
+          .map(
+            (m) => MatchKeyTarget(
+              matchKey: _matchKey(teamCode: code, start: m.start!),
+              teamCode: code,
+              start: m.start!,
+            ),
+          )
           .toList();
       if (!mounted) return;
       setState(() {
         _matchesByTeam[code] = matches;
         _matchesLoadingByTeam[code] = false;
       });
-      await _loadRefereesForMatchKeys(upcomingKeys);
+      await _loadRefereesForMatches(upcomingMatches);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -767,10 +692,14 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
   Future<void> _loadFavorites() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_favoritesKey);
-      if (raw == null || raw.isEmpty) return;
-      final list = jsonDecode(raw) as List<dynamic>?;
-      if (list == null) return;
+      List<dynamic> list;
+      try {
+        list = await NotificationService.loadFavoriteTeamCodes();
+        await prefs.setString(_favoritesKey, jsonEncode(list));
+      } catch (_) {
+        final raw = prefs.getString(_favoritesKey);
+        list = raw == null ? [] : jsonDecode(raw) as List<dynamic>;
+      }
       if (!mounted) return;
       setState(() {
         _favoriteTeamCodes = list
@@ -785,7 +714,16 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_favoritesKey, jsonEncode(_favoriteTeamCodes));
-    } catch (_) {}
+      await NotificationService.saveFavoriteTeamCodes(_favoriteTeamCodes);
+    } catch (_) {
+      if (mounted) {
+        showTopMessage(
+          context,
+          'Favorieten zijn lokaal bewaard, maar nog niet gesynchroniseerd voor meldingen.',
+          isError: true,
+        );
+      }
+    }
   }
 
   void _toggleFavorite(String teamCode) {
@@ -876,6 +814,11 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
           final tweedeScheidsrechters = key == null
               ? const <String>[]
               : (_tweedeScheidsrechterNamesByMatchKey[key] ?? const <String>[]);
+          final isHomeMatch = _isMinervaHomeInSummary(
+            m.summary,
+            teamCode: code,
+          );
+          final location = (m.location ?? '').trim();
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => _showMatchDetail(m, teamCode: code),
@@ -898,21 +841,56 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
                     when,
                     style: const TextStyle(color: AppColors.textSecondary),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Scheidsrechter: ${_formatRoleNames(referees)}',
-                    style: const TextStyle(color: AppColors.textSecondary),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '2de scheidsrechter: ${_formatRoleNames(tweedeScheidsrechters)}',
-                    style: const TextStyle(color: AppColors.textSecondary),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Teller: ${_formatRoleNames(tellers)}',
-                    style: const TextStyle(color: AppColors.textSecondary),
-                  ),
+                  if (location.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    MatchInfoRow(
+                      icon: Icons.location_on_outlined,
+                      label: 'LOCATIE',
+                      value: location,
+                      color: AppColors.darkBlue,
+                    ),
+                    MatchTravelRow(location: location),
+                  ],
+                  if (isHomeMatch) ...[
+                    const SizedBox(height: 8),
+                    Divider(
+                      height: 1,
+                      color: AppColors.darkBlue.withValues(alpha: 0.1),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Wedstrijdofficials',
+                      style: TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    MatchInfoRow(
+                      icon: Icons.sports_outlined,
+                      label: 'Scheidsrechter',
+                      value: _formatRoleNames(referees),
+                      color: referees.isEmpty
+                          ? AppColors.warning
+                          : AppColors.success,
+                    ),
+                    MatchInfoRow(
+                      icon: Icons.supervisor_account_outlined,
+                      label: '2de scheids / begeleider',
+                      value: _formatRoleNames(tweedeScheidsrechters),
+                      color: tweedeScheidsrechters.isEmpty
+                          ? AppColors.warning
+                          : AppColors.success,
+                    ),
+                    MatchInfoRow(
+                      icon: Icons.scoreboard_outlined,
+                      label: 'Teller',
+                      value: _formatRoleNames(tellers),
+                      color: tellers.isEmpty
+                          ? AppColors.warning
+                          : AppColors.success,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1250,6 +1228,83 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
     await _loadAll();
   }
 
+  void _openStandingsForTeam(String? teamCode) {
+    setState(() {
+      _selectedTeamCode = teamCode;
+      _showTeamDirectory = false;
+      if (teamCode != null) {
+        _expandedTeamCodes
+          ..clear()
+          ..add(teamCode);
+      }
+    });
+  }
+
+  Widget _buildTeamDirectory() {
+    final teams = _sortedTeams;
+    return ListView(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        22,
+        16,
+        24 + MediaQuery.paddingOf(context).bottom,
+      ),
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Kies een team',
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  color: AppColors.onBackground,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () => _openStandingsForTeam(null),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Alle teams'),
+                  SizedBox(width: 2),
+                  Icon(Icons.chevron_right, size: 17),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: AppColors.darkBlue.withValues(alpha: 0.12),
+              ),
+            ),
+          ),
+          child: Column(
+            children: teams
+                .map(
+                  (team) => _StandingsTeamRow(
+                    code: NevoboApi.displayTeamCode(team.code),
+                    title: NevoboApi.displayTeamName('Minerva ${team.code}'),
+                    position: _minervaPosition(
+                      _standingsByTeam[team.code],
+                      team.code,
+                    ),
+                    isFavorite: _favoriteTeamCodes.contains(team.code),
+                    onToggleFavorite: () => _toggleFavorite(team.code),
+                    onTap: () => _openStandingsForTeam(team.code),
+                  ),
+                )
+                .toList(),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading && _teams.isEmpty) {
@@ -1280,65 +1335,40 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
       );
     }
 
-    return RefreshIndicator(
-      color: AppColors.primary,
-      onRefresh: _loadAll,
-      child: ListView.separated(
-        padding: const EdgeInsets.all(12),
-        itemCount: _sortedTeams.length + _otherTeamNames.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
-        itemBuilder: (context, index) {
-          if (index >= _sortedTeams.length) {
-            final name = _otherTeamNames[index - _sortedTeams.length];
-            return GlassCard(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.darkBlue,
-                      borderRadius: BorderRadius.circular(AppColors.cardRadius),
-                    ),
-                    child: Text(
-                      name,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: AppColors.primary,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Geen Nevobo-standen beschikbaar voor dit team.',
-                    style: TextStyle(color: AppColors.textSecondary),
-                  ),
-                ],
-              ),
-            );
-          }
+    if (_showTeamDirectory) return _buildTeamDirectory();
 
-          final team = _sortedTeams[index];
-          final standings = _standingsByTeam[team.code];
-          final error = _errorByTeam[team.code];
-          final mode = _modeByTeamCode[team.code] ?? 0;
-          final expanded = _expandedTeamCodes.contains(team.code);
+    final visibleTeams = _selectedTeamCode == null
+        ? _sortedTeams
+        : _sortedTeams.where((team) => team.code == _selectedTeamCode).toList();
+    final visibleOtherTeamNames = _selectedTeamCode == null
+        ? _otherTeamNames
+        : const <String>[];
 
-          return GlassCard(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                InkWell(
-                  borderRadius: BorderRadius.circular(AppColors.cardRadius),
-                  onTap: () => _toggleExpanded(team.code),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Row(
+    return Column(
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: AppBackButton(
+            onPressed: () => setState(() => _showTeamDirectory = true),
+            label: 'Kies een team',
+          ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            color: AppColors.primary,
+            onRefresh: _loadAll,
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              itemCount: visibleTeams.length + visibleOtherTeamNames.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                if (index >= visibleTeams.length) {
+                  final name =
+                      visibleOtherTeamNames[index - visibleTeams.length];
+                  return GlassCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Container(
                           padding: const EdgeInsets.symmetric(
@@ -1352,272 +1382,403 @@ class _NevoboStandenTabState extends State<NevoboStandenTab> {
                             ),
                           ),
                           child: Text(
-                            NevoboApi.displayTeamCode(team.code),
-                            style: Theme.of(context).textTheme.titleLarge
+                            name,
+                            style: Theme.of(context).textTheme.titleMedium
                                 ?.copyWith(
                                   color: AppColors.primary,
                                   fontWeight: FontWeight.w900,
                                 ),
                           ),
                         ),
-                        if (standings != null && standings.isNotEmpty) ...[
-                          Builder(
-                            builder: (_) {
-                              final pos = _minervaPosition(
-                                standings,
-                                team.code,
-                              );
-                              if (pos == null || pos <= 0) {
-                                return const SizedBox.shrink();
-                              }
-                              return Padding(
-                                padding: const EdgeInsets.only(left: 12),
-                                child: Text(
-                                  _positionLabel(pos),
-                                  style: Theme.of(context).textTheme.titleMedium
-                                      ?.copyWith(
-                                        color: AppColors.textSecondary,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                ),
-                              );
-                            },
-                          ),
-                        ],
-                        const Spacer(),
-                        IconButton(
-                          icon: Icon(
-                            _favoriteTeamCodes.contains(team.code)
-                                ? Icons.star
-                                : Icons.star_border,
-                            color: _favoriteTeamCodes.contains(team.code)
-                                ? AppColors.primary
-                                : AppColors.iconMuted,
-                          ),
-                          tooltip: _favoriteTeamCodes.contains(team.code)
-                              ? 'Uit favorieten'
-                              : 'Toevoegen aan favorieten',
-                          onPressed: () => _toggleFavorite(team.code),
-                          style: IconButton.styleFrom(
-                            minimumSize: const Size(40, 40),
-                            padding: EdgeInsets.zero,
-                          ),
-                        ),
-                        if (_loading &&
-                            (standings == null && error == null) &&
-                            expanded)
-                          const SizedBox(
-                            height: 16,
-                            width: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: AppColors.primary,
-                            ),
-                          )
-                        else
-                          Icon(
-                            expanded ? Icons.expand_less : Icons.expand_more,
-                            color: AppColors.textSecondary,
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                if (expanded) ...[
-                  const SizedBox(height: 10),
-                  GlassCard(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _modeChip(context, team, 0, 'Standen', mode),
-                          const SizedBox(width: 6),
-                          _modeChip(context, team, 1, 'Programma', mode),
-                          const SizedBox(width: 6),
-                          _modeChip(context, team, 2, 'Uitslagen', mode),
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: Text(
-                        error,
-                        style: const TextStyle(color: AppColors.error),
-                      ),
-                    )
-                  else if (mode == 0) ...[
-                    if (standings == null || standings.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 10),
-                        child: Text(
-                          'Geen stand gevonden.',
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Geen Nevobo-standen beschikbaar voor dit team.',
                           style: TextStyle(color: AppColors.textSecondary),
                         ),
-                      )
-                    else
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: Row(
-                              children: [
-                                const SizedBox(
-                                  width: 28,
-                                  child: Text(
-                                    '',
-                                    style: TextStyle(
-                                      color: AppColors.textSecondary,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                const Expanded(
-                                  child: Text(
-                                    'Team',
-                                    style: TextStyle(
-                                      color: AppColors.textSecondary,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                SizedBox(
-                                  width: 36,
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    alignment: Alignment.centerRight,
-                                    child: const Text(
-                                      'Wedstr.',
-                                      style: TextStyle(
-                                        color: AppColors.textSecondary,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
+                      ],
+                    ),
+                  );
+                }
+
+                final team = visibleTeams[index];
+                final standings = _standingsByTeam[team.code];
+                final error = _errorByTeam[team.code];
+                final mode = _modeByTeamCode[team.code] ?? 0;
+                final expanded = _expandedTeamCodes.contains(team.code);
+
+                return GlassCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      InkWell(
+                        borderRadius: BorderRadius.circular(
+                          AppColors.cardRadius,
+                        ),
+                        onTap: () => _toggleExpanded(team.code),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            children: [
+                              TeamCodeBadge(
+                                code: NevoboApi.displayTeamCode(team.code),
+                              ),
+                              if (standings != null &&
+                                  standings.isNotEmpty) ...[
+                                Builder(
+                                  builder: (_) {
+                                    final pos = _minervaPosition(
+                                      standings,
+                                      team.code,
+                                    );
+                                    if (pos == null || pos <= 0) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return Padding(
+                                      padding: const EdgeInsets.only(left: 12),
+                                      child: Text(
+                                        _positionLabel(pos),
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleMedium
+                                            ?.copyWith(
+                                              color: AppColors.textSecondary,
+                                              fontWeight: FontWeight.w600,
+                                            ),
                                       ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                SizedBox(
-                                  width: 36,
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    alignment: Alignment.centerRight,
-                                    child: const Text(
-                                      'Punten',
-                                      style: TextStyle(
-                                        color: AppColors.textSecondary,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
+                                    );
+                                  },
                                 ),
                               ],
-                            ),
-                          ),
-                          ...standings.map((s) {
-                            final isOurTeam =
-                                _standingMatchesTeam(s, team.code) ||
-                                _standingMatchesTeamByPath(s, team.code);
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 6),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 6,
+                              const Spacer(),
+                              IconButton(
+                                icon: Icon(
+                                  _favoriteTeamCodes.contains(team.code)
+                                      ? Icons.star
+                                      : Icons.star_border,
+                                  color: _favoriteTeamCodes.contains(team.code)
+                                      ? AppColors.primary
+                                      : AppColors.iconMuted,
                                 ),
-                                decoration: BoxDecoration(
-                                  color: isOurTeam
-                                      ? AppColors.primary.withValues(
-                                          alpha: 0.12,
-                                        )
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: isOurTeam
-                                      ? Border.all(
-                                          color: AppColors.primary.withValues(
-                                            alpha: 0.35,
-                                          ),
-                                        )
-                                      : null,
-                                ),
-                                child: Row(
-                                  children: [
-                                    SizedBox(
-                                      width: 28,
-                                      child: Text(
-                                        s.position > 0 ? '${s.position}.' : '-',
-                                        style: const TextStyle(
-                                          color: AppColors.textSecondary,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    ),
-                                    Expanded(
-                                      child: Text(
-                                        NevoboApi.displayTeamName(s.teamName),
-                                        style: TextStyle(
-                                          color: isOurTeam
-                                              ? AppColors.primary
-                                              : AppColors.onBackground,
-                                          fontWeight: isOurTeam
-                                              ? FontWeight.w900
-                                              : FontWeight.w700,
-                                        ),
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    SizedBox(
-                                      width: 36,
-                                      child: Text(
-                                        '${s.played}',
-                                        textAlign: TextAlign.right,
-                                        style: const TextStyle(
-                                          color: AppColors.textSecondary,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    SizedBox(
-                                      width: 36,
-                                      child: Text(
-                                        '${s.points}',
-                                        textAlign: TextAlign.right,
-                                        style: const TextStyle(
-                                          color: AppColors.primary,
-                                          fontWeight: FontWeight.w900,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
+                                tooltip: _favoriteTeamCodes.contains(team.code)
+                                    ? 'Uit favorieten'
+                                    : 'Toevoegen aan favorieten',
+                                onPressed: () => _toggleFavorite(team.code),
+                                style: IconButton.styleFrom(
+                                  minimumSize: const Size(40, 40),
+                                  padding: EdgeInsets.zero,
                                 ),
                               ),
-                            );
-                          }),
-                        ],
+                              if (_loading &&
+                                  (standings == null && error == null) &&
+                                  expanded)
+                                const SizedBox(
+                                  height: 16,
+                                  width: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppColors.primary,
+                                  ),
+                                )
+                              else
+                                Icon(
+                                  expanded
+                                      ? Icons.expand_less
+                                      : Icons.expand_more,
+                                  color: AppColors.textSecondary,
+                                ),
+                            ],
+                          ),
+                        ),
                       ),
-                  ] else if (mode == 1) ...[
-                    _buildProgramma(team),
-                  ] else ...[
-                    _buildUitslagen(team),
-                  ],
-                ],
-              ],
+
+                      if (expanded) ...[
+                        const SizedBox(height: 10),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _modeChip(context, team, 0, 'Standen', mode),
+                              const SizedBox(width: 6),
+                              _modeChip(context, team, 1, 'Programma', mode),
+                              const SizedBox(width: 6),
+                              _modeChip(context, team, 2, 'Uitslagen', mode),
+                            ],
+                          ),
+                        ),
+                        if (error != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: Text(
+                              error,
+                              style: const TextStyle(color: AppColors.error),
+                            ),
+                          )
+                        else if (mode == 0) ...[
+                          if (standings == null || standings.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 10),
+                              child: Text(
+                                'Geen stand gevonden.',
+                                style: TextStyle(
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            )
+                          else
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Row(
+                                    children: [
+                                      const SizedBox(
+                                        width: 28,
+                                        child: Text(
+                                          '',
+                                          style: TextStyle(
+                                            color: AppColors.textSecondary,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                      const Expanded(
+                                        child: Text(
+                                          'Team',
+                                          style: TextStyle(
+                                            color: AppColors.textSecondary,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      SizedBox(
+                                        width: 36,
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          alignment: Alignment.centerRight,
+                                          child: const Text(
+                                            'Wedstr.',
+                                            style: TextStyle(
+                                              color: AppColors.textSecondary,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      SizedBox(
+                                        width: 36,
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          alignment: Alignment.centerRight,
+                                          child: const Text(
+                                            'Punten',
+                                            style: TextStyle(
+                                              color: AppColors.textSecondary,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                ...standings.map((s) {
+                                  final isOurTeam =
+                                      _standingMatchesTeam(s, team.code) ||
+                                      _standingMatchesTeamByPath(s, team.code);
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 6,
+                                    ),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: isOurTeam
+                                            ? AppColors.primary.withValues(
+                                                alpha: 0.12,
+                                              )
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: isOurTeam
+                                            ? Border.all(
+                                                color: AppColors.primary
+                                                    .withValues(alpha: 0.35),
+                                              )
+                                            : null,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 28,
+                                            child: Text(
+                                              s.position > 0
+                                                  ? '${s.position}.'
+                                                  : '-',
+                                              style: const TextStyle(
+                                                color: AppColors.textSecondary,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                          Expanded(
+                                            child: Text(
+                                              NevoboApi.displayTeamName(
+                                                s.teamName,
+                                              ),
+                                              style: TextStyle(
+                                                color: isOurTeam
+                                                    ? AppColors.primary
+                                                    : AppColors.onBackground,
+                                                fontWeight: isOurTeam
+                                                    ? FontWeight.w900
+                                                    : FontWeight.w700,
+                                              ),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          SizedBox(
+                                            width: 36,
+                                            child: Text(
+                                              '${s.played}',
+                                              textAlign: TextAlign.right,
+                                              style: const TextStyle(
+                                                color: AppColors.textSecondary,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          SizedBox(
+                                            width: 36,
+                                            child: Text(
+                                              '${s.points}',
+                                              textAlign: TextAlign.right,
+                                              style: const TextStyle(
+                                                color: AppColors.primary,
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                }),
+                              ],
+                            ),
+                        ] else if (mode == 1) ...[
+                          _buildProgramma(team),
+                        ] else ...[
+                          _buildUitslagen(team),
+                        ],
+                      ],
+                    ],
+                  ),
+                );
+              },
             ),
-          );
-        },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _StandingsTeamRow extends StatelessWidget {
+  const _StandingsTeamRow({
+    required this.code,
+    required this.title,
+    required this.position,
+    required this.isFavorite,
+    required this.onToggleFavorite,
+    required this.onTap,
+  });
+
+  final String code;
+  final String title;
+  final int? position;
+  final bool isFavorite;
+  final VoidCallback onToggleFavorite;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 68),
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: AppColors.darkBlue.withValues(alpha: 0.12),
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              TeamCodeBadge(code: code),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        color: AppColors.onBackground,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (position != null) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        '${position}e plek',
+                        style: const TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: onToggleFavorite,
+                tooltip: isFavorite
+                    ? 'Uit favorieten'
+                    : 'Toevoegen aan favorieten',
+                icon: Icon(
+                  isFavorite ? Icons.star : Icons.star_border,
+                  color: isFavorite ? AppColors.primary : AppColors.iconMuted,
+                ),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(44, 44),
+                  padding: EdgeInsets.zero,
+                ),
+              ),
+              const Icon(
+                Icons.chevron_right,
+                size: 20,
+                color: AppColors.textSecondary,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

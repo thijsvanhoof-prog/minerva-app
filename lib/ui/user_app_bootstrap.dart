@@ -4,7 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'package:minerva_app/ui/app_colors.dart';
+import 'package:minerva_app/ui/app_loading_gate.dart';
+import 'package:minerva_app/ui/startup_schedule.dart';
 import 'package:minerva_app/ui/app_user_context.dart';
 import 'package:minerva_app/ui/committees/committee_normalization.dart';
 import 'package:minerva_app/ui/display_name_overrides.dart';
@@ -32,6 +33,12 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
   bool _suppressOuderKindReload = false;
 
   bool _loading = true;
+  bool _bootstrapFailed = false;
+  bool _showSchedule = false;
+  Timer? _slowStart;
+  Timer? _retry;
+  int _failures = 0;
+  int _loadGeneration = 0;
   bool _initialLoadComplete = false;
   bool _isGlobalAdmin = false;
   bool _isCommitteePowerAdmin = false;
@@ -66,14 +73,14 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
       // (bijv. tijdens "Opslaan"). We hoeven dan geen user-context reload te doen,
       // en het voorkomt zeldzame framework asserts rond (de)activation van inherited dependents.
       if (state.event == AuthChangeEvent.tokenRefreshed) return;
+      if (state.event == AuthChangeEvent.initialSession &&
+          (_client.auth.currentUser?.id ?? '') == _loggedInProfileId) {
+        return;
+      }
       if (!mounted) return;
       _reload();
     });
     _reload();
-    // Voorkom eindeloze freeze: als een Supabase-call blijft hangen, na 15s toch UI tonen.
-    Future.delayed(const Duration(seconds: 15), () {
-      if (mounted && _loading) setState(() => _loading = false);
-    });
   }
 
   void _onOuderKindChanged() {
@@ -83,14 +90,63 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
 
   @override
   void dispose() {
+    _slowStart?.cancel();
+    _retry?.cancel();
     _ouderKindNotifier.removeListener(_onOuderKindChanged);
     _authSub?.cancel();
     super.dispose();
   }
 
   Future<void> _reload() async {
-    setState(() => _loading = true);
+    final generation = ++_loadGeneration;
+    final accountId = _client.auth.currentUser?.id ?? '';
+    _slowStart?.cancel();
+    _retry?.cancel();
+    if (accountId != _loggedInProfileId) {
+      _showSchedule = false;
+      _failures = 0;
+    }
+    setState(() {
+      _loading = true;
+      _bootstrapFailed = false;
+    });
+    if (accountId.isNotEmpty && !_initialLoadComplete && !_showSchedule) {
+      _slowStart = Timer(const Duration(milliseconds: 650), () {
+        if (mounted && generation == _loadGeneration && _loading) {
+          setState(() => _showSchedule = true);
+        }
+      });
+    }
+    try {
+      await _loadUserContext(generation).timeout(const Duration(seconds: 10));
+      if (!mounted || generation != _loadGeneration) return;
+      _slowStart?.cancel();
+      _failures = 0;
+      _showSchedule = false;
+    } catch (_) {
+      if (!mounted || generation != _loadGeneration) return;
+      _slowStart?.cancel();
+      // An expired request must never overwrite a newer account or retry.
+      _loadGeneration++;
+      setState(() {
+        _bootstrapFailed = true;
+        _showSchedule = true;
+      });
+      if (_initialLoadComplete || accountId.isEmpty) return;
+      const delays = [2, 5, 15, 30];
+      final delay = delays[_failures.clamp(0, delays.length - 1)];
+      _failures++;
+      _retry = Timer(Duration(seconds: delay), () {
+        if (mounted &&
+            _client.auth.currentUser?.id == accountId &&
+            _bootstrapFailed) {
+          _reload();
+        }
+      });
+    }
+  }
 
+  Future<void> _loadUserContext(int generation) async {
     final user = _client.auth.currentUser;
     if (user == null || _isAnonymousAuthUser(user)) {
       _suppressOuderKindReload = true;
@@ -122,18 +178,53 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
     _displayName = (user.userMetadata?['display_name']?.toString() ?? '')
         .trim();
     if (prevLoggedIn.isNotEmpty && prevLoggedIn != user.id) {
+      _profileId = '';
+      _initialLoadComplete = false;
+      _memberships = const [];
+      _committees = const [];
+      _isGlobalAdmin = _isCommitteePowerAdmin = false;
       _suppressOuderKindReload = true;
       try {
         _ouderKindNotifier.setViewingAs(null, null);
+        _ouderKindNotifier.setChildren(const []);
       } finally {
         _suppressOuderKindReload = false;
       }
     }
 
-    // 0) Gekoppelde kinderen ophalen (ouder-kind account) – best-effort RPC
+    // Only membership rows are mandatory. Attach error handlers immediately.
+    Future<dynamic> optional(
+      String name, {
+      Map<String, dynamic>? params,
+    }) async {
+      try {
+        return await _client.rpc(name, params: params);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final children = optional('get_my_linked_child_profiles');
+    final admin = optional('is_global_admin');
+    final power = optional('is_committee_power_admin');
+    final tags = optional('get_my_team_member_tags');
+    final committeeRequest = _loadCommittees(profileId: user.id);
+    final names = _displayName.isEmpty
+        ? optional(
+            'get_profile_display_names',
+            params: {
+              'profile_ids': [user.id],
+            },
+          )
+        : Future<dynamic>.value(null);
+    final ownTmRows = await _client
+        .from('team_members')
+        .select('team_id, role')
+        .eq('profile_id', user.id);
+    final res = await children;
+    if (!mounted || generation != _loadGeneration) return;
     _suppressOuderKindReload = true;
     try {
-      final res = await _client.rpc('get_my_linked_child_profiles');
       final list =
           (res as List<dynamic>?)
               ?.map((e) {
@@ -170,31 +261,9 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
     // For ouder/verzorger we may additionally load team memberships for the selected linked profile.
     _profileId = user.id;
 
-    // 1) Global admin check (RPC) – altijd voor de ingelogde user
-    bool isGlobalAdmin = false;
-    try {
-      final res = await _client.rpc('is_global_admin');
-      if (res is bool) isGlobalAdmin = res;
-    } catch (_) {
-      isGlobalAdmin = false;
-    }
-
-    // 1b) Commissie power admin (alle commissierechten, geen global admin / geen alle teams)
-    bool isCommitteePowerAdmin = false;
-    try {
-      final res = await _client.rpc('is_committee_power_admin');
-      if (res is bool) isCommitteePowerAdmin = res;
-    } catch (_) {
-      isCommitteePowerAdmin = false;
-    }
-
-    // 2) Team memberships:
-    // - altijd je eigen roles (player/trainer)
-    // - als ouder/verzorger: voeg teams toe waar een gekoppeld account speler is
-    final List<dynamic> ownTmRows = await _client
-        .from('team_members')
-        .select('team_id, role')
-        .eq('profile_id', user.id);
+    final isGlobalAdmin = await admin == true;
+    final isCommitteePowerAdmin = await power == true;
+    if (!mounted || generation != _loadGeneration) return;
 
     final linkedProfileIds = _ouderKindNotifier.linkedChildren
         .map((c) => c.profileId)
@@ -222,7 +291,7 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
 
     final memberTagsByTeamId = <int, String>{};
     try {
-      final res = await _client.rpc('get_my_team_member_tags');
+      final res = await tags;
       final rows = (res as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? [];
       for (final row in rows) {
         final teamId = (row['team_id'] as num?)?.toInt();
@@ -233,8 +302,8 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
       // De app blijft werken wanneer het tagscript nog niet is uitgevoerd.
     }
 
-    // 3) Teamnamen (+ nevobo_code) ophalen. Eerst directe tabel, dan RPC-fallback (zelfde als Profiel).
-    Map<int, String> teamNamesById = await _loadTeamNames(teamIds: teamIds);
+    // Prefer a single request for both names and codes.
+    Map<int, String> teamNamesById = {};
     final nevoboCodeById = <int, String>{};
     if (teamIds.isNotEmpty) {
       try {
@@ -258,13 +327,20 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
       } catch (_) {}
     }
 
+    final missing = teamIds
+        .where((id) => !teamNamesById.containsKey(id))
+        .toList();
+    if (missing.isNotEmpty) {
+      teamNamesById.addAll(await _loadTeamNames(teamIds: missing));
+    }
+
     // 4) Bouw memberships
     final memberships = <TeamMembership>[];
     final membershipTeamIds = <int>{};
 
     // Own roles (player/trainer)
     for (final row in ownTmRows) {
-      final m = row as Map<String, dynamic>;
+      final m = row;
       final teamId = (m['team_id'] as num).toInt();
       membershipTeamIds.add(teamId);
       final roleRaw = (m['role'] as String?) ?? 'player';
@@ -386,19 +462,14 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
     }
 
     // 5) Commissies altijd voor de ingelogde user (ouder/verzorger behoudt eigen commissies).
-    final committees = await _loadCommittees(profileId: user.id);
+    final committees = await committeeRequest;
 
     // 6) Display name (gebruikersnaam) voor "ingelogd als" etc. – prefer profiles/metadata.
     // Best-effort: use SECURITY DEFINER RPC if available to avoid RLS problems.
     final metaName = (_displayName).trim();
     String profileName = '';
     try {
-      final res = await _client.rpc(
-        'get_profile_display_names',
-        params: {
-          'profile_ids': [user.id],
-        },
-      );
+      final res = await names;
       final rows =
           (res as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
       if (rows.isNotEmpty) {
@@ -421,7 +492,7 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
     // Algemeen admin: toon altijd "Admin" als weergavenaam.
     if (isGlobalAdmin) displayName = 'Admin';
 
-    if (!mounted) return;
+    if (!mounted || generation != _loadGeneration) return;
     setState(() {
       _isGlobalAdmin = isGlobalAdmin;
       _isCommitteePowerAdmin = isCommitteePowerAdmin;
@@ -540,24 +611,14 @@ class _UserAppBootstrapState extends State<UserAppBootstrap> {
     final showApp = !hasSession || !_loading || _initialLoadComplete;
     final content = showApp
         ? widget.child
-        : Scaffold(
-            backgroundColor: Colors.transparent,
-            body: Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CircularProgressIndicator(color: AppColors.primary),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Laden…',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
+        : _showSchedule
+        ? StartupSchedule(
+            key: ValueKey(_loggedInProfileId),
+            accountId: _loggedInProfileId,
+            retry: _reload,
+            failed: _bootstrapFailed,
+          )
+        : const AppLoadingScreen();
 
     return AppUserContext(
       profileId: _profileId,

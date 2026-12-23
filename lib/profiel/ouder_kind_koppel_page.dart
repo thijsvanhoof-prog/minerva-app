@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:minerva_app/ui/components/app_back_button.dart';
 import 'package:flutter/services.dart';
 import 'package:minerva_app/ui/components/glass_card.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -156,9 +157,8 @@ class _OuderKindKoppelPageState extends State<OuderKindKoppelPage> {
           children: [
             Align(
               alignment: Alignment.centerLeft,
-              child: IconButton(
+              child: AppBackButton(
                 onPressed: _loading ? null : () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.arrow_back),
               ),
             ),
             GlassCard(

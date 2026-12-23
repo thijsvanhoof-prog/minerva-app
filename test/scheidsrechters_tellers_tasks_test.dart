@@ -33,20 +33,23 @@ void main() {
       expect(isHomeMatchStillActive(futureMatch, now: september2026), isTrue);
     });
 
-    test('server cutoff hanteert 4 uur grace', () {
+    test('server cutoff hanteert 2 uur grace', () {
       final cutoff = homeMatchActiveCutoffUtc(now: september2026);
       expect(cutoff, september2026.subtract(kHomeMatchActiveGracePeriod));
-      expect(kHomeMatchActiveGracePeriod, const Duration(hours: 4));
+      expect(kHomeMatchActiveGracePeriod, const Duration(hours: 2));
     });
 
-    test('wedstrijd van 3 uur geleden is nog zichtbaar', () {
+    test('wedstrijd van 1 uur geleden is nog zichtbaar', () {
+      final oneHourAgo = september2026.subtract(const Duration(hours: 1));
+      expect(isHomeMatchStillActive(oneHourAgo, now: september2026), isTrue);
+    });
+
+    test('wedstrijd van 3 uur geleden is niet meer zichtbaar', () {
       final threeHoursAgo = september2026.subtract(const Duration(hours: 3));
-      expect(isHomeMatchStillActive(threeHoursAgo, now: september2026), isTrue);
-    });
-
-    test('wedstrijd van 5 uur geleden is niet meer zichtbaar', () {
-      final fiveHoursAgo = september2026.subtract(const Duration(hours: 5));
-      expect(isHomeMatchStillActive(fiveHoursAgo, now: september2026), isFalse);
+      expect(
+        isHomeMatchStillActive(threeHoursAgo, now: september2026),
+        isFalse,
+      );
     });
   });
 

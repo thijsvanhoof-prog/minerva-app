@@ -23,7 +23,7 @@ const kNevoboHomeMatchesTaskIdSelectColumns =
     'fluiten_task_id, tellen_task_id, tweede_scheidsrechter_task_id';
 
 const kNevoboHomeMatchesTaskKeySelectColumns =
-    'match_key, fluiten_task_id, tellen_task_id, tweede_scheidsrechter_task_id';
+    'match_key, team_code, starts_at, fluiten_task_id, tellen_task_id, tweede_scheidsrechter_task_id';
 
 /// Fallback tijdens DB-migratie (kolom nog niet live).
 const kNevoboHomeMatchesTaskSelectColumnsLegacy =
@@ -36,10 +36,10 @@ const kNevoboHomeMatchesTaskIdSelectColumnsLegacy =
     'fluiten_task_id, tellen_task_id';
 
 const kNevoboHomeMatchesTaskKeySelectColumnsLegacy =
-    'match_key, fluiten_task_id, tellen_task_id';
+    'match_key, team_code, starts_at, fluiten_task_id, tellen_task_id';
 
-/// Wedstrijden tot 4 uur na start blijven zichtbaar (lopende wedstrijd).
-const kHomeMatchActiveGracePeriod = Duration(hours: 4);
+/// Wedstrijden blijven tot 2 uur na de start zichtbaar.
+const kHomeMatchActiveGracePeriod = Duration(hours: 2);
 
 DateTime homeMatchActiveCutoffUtc({DateTime? now}) {
   return (now ?? DateTime.now()).toUtc().subtract(kHomeMatchActiveGracePeriod);

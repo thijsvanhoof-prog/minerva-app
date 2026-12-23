@@ -1,4 +1,7 @@
+import '../../utils/dutch_weekday.dart';
 import 'package:flutter/material.dart';
+import 'package:minerva_app/ui/notifications/notification_preferences.dart';
+import 'package:minerva_app/ui/components/app_back_button.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -11,10 +14,12 @@ import 'package:minerva_app/utils/dutch_holidays.dart';
 
 class AddTrainingPage extends StatefulWidget {
   final List<TeamMembership> manageableTeams;
+  final Map<String, dynamic>? training;
 
   const AddTrainingPage({
     super.key,
     required this.manageableTeams,
+    this.training,
   });
 
   @override
@@ -50,6 +55,7 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
 
   bool _saving = false;
   int? _selectedTeamId;
+  bool get _isEditing => widget.training != null;
 
   @override
   void initState() {
@@ -58,6 +64,26 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
       _selectedTeamId = widget.manageableTeams.first.teamId;
     }
     _endTime = _defaultEndTime(_startTime);
+    final training = widget.training;
+    if (training != null) {
+      _selectedTeamId = (training['team_id'] as num?)?.toInt();
+      final location = (training['location'] ?? '').toString().trim();
+      if (location.isNotEmpty) _selectedLocation = location;
+      final start = DateTime.tryParse(
+        (training['start_datetime'] ?? training['start_timestamp'] ?? '')
+            .toString(),
+      )?.toLocal();
+      final end = DateTime.tryParse(
+        (training['end_timestamp'] ?? '').toString(),
+      )?.toLocal();
+      if (start != null) {
+        _selectedDate = DateTime(start.year, start.month, start.day);
+        _startTime = TimeOfDay(hour: start.hour, minute: start.minute);
+      }
+      if (end != null) {
+        _endTime = TimeOfDay(hour: end.hour, minute: end.minute);
+      }
+    }
   }
 
   @override
@@ -152,8 +178,10 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
       setState(() {
         _startTime = picked;
         // Keep end time sensible when creating new trainings.
-        if (_combine(_selectedDate, _endTime)
-            .isBefore(_combine(_selectedDate, _startTime))) {
+        if (_combine(
+          _selectedDate,
+          _endTime,
+        ).isBefore(_combine(_selectedDate, _startTime))) {
           _endTime = _defaultEndTime(_startTime);
         }
       });
@@ -161,10 +189,7 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
   }
 
   Future<void> _pickEndTime() async {
-    final picked = await _pickTimeTyped(
-      title: 'Eindtijd',
-      current: _endTime,
-    );
+    final picked = await _pickTimeTyped(title: 'Eindtijd', current: _endTime);
     if (picked != null) setState(() => _endTime = picked);
   }
 
@@ -266,7 +291,9 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
                       return;
                     }
                     if (h < 0 || h > 23) {
-                      setState(() => errorText = 'Uur moet tussen 0 en 23 zijn.');
+                      setState(
+                        () => errorText = 'Uur moet tussen 0 en 23 zijn.',
+                      );
                       return;
                     }
                     if (m < 0 || m > 59) {
@@ -299,7 +326,7 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
 
   String _formatDate(DateTime d) {
     String two(int v) => v.toString().padLeft(2, '0');
-    return '${two(d.day)}-${two(d.month)}-${d.year}';
+    return '${dutchWeekday(d)} ${two(d.day)}-${two(d.month)}-${d.year}';
   }
 
   String _formatTime(TimeOfDay t) {
@@ -333,7 +360,9 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
           if (v) {
             _selectedWeekdays = {..._selectedWeekdays, weekday};
           } else {
-            _selectedWeekdays = _selectedWeekdays.where((d) => d != weekday).toSet();
+            _selectedWeekdays = _selectedWeekdays
+                .where((d) => d != weekday)
+                .toSet();
           }
         });
       },
@@ -357,9 +386,15 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
     // Derive from common full names.
     final normalized = s.toLowerCase();
     final number = RegExp(r'(\d+)').firstMatch(normalized)?.group(1);
-    if (normalized.contains('heren')) return number != null ? 'Hs$number' : 'Hs';
-    if (normalized.contains('dames')) return number != null ? 'Ds$number' : 'Ds';
-    if (normalized.contains('jongens')) return number != null ? 'Jb$number' : 'Jb';
+    if (normalized.contains('heren')) {
+      return number != null ? 'Hs$number' : 'Hs';
+    }
+    if (normalized.contains('dames')) {
+      return number != null ? 'Ds$number' : 'Ds';
+    }
+    if (normalized.contains('jongens')) {
+      return number != null ? 'Jb$number' : 'Jb';
+    }
     if (normalized.contains('meis') || normalized.contains('mini')) {
       return number != null ? 'Mb$number' : 'Mb';
     }
@@ -382,11 +417,19 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
     try {
       final endDate = _endDate ?? _selectedDate;
       if (endDate.isBefore(_selectedDate)) {
-        showTopMessage(context, 'Einddatum moet op of na startdatum liggen', isError: true);
+        showTopMessage(
+          context,
+          'Einddatum moet op of na startdatum liggen',
+          isError: true,
+        );
         return;
       }
       if (_endDate != null && _selectedWeekdays.isEmpty) {
-        showTopMessage(context, 'Kies minimaal één dag van de week', isError: true);
+        showTopMessage(
+          context,
+          'Kies minimaal één dag van de week',
+          isError: true,
+        );
         return;
       }
 
@@ -394,7 +437,11 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
       final endDateTime = _combine(_selectedDate, _endTime);
 
       if (!endDateTime.isAfter(startDateTime)) {
-        showTopMessage(context, 'Eindtijd moet na starttijd liggen', isError: true);
+        showTopMessage(
+          context,
+          'Eindtijd moet na starttijd liggen',
+          isError: true,
+        );
         return;
       }
 
@@ -407,19 +454,46 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
         'is_cancelled': false,
       };
 
-      var date = DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day);
+      if (_isEditing) {
+        final sessionId = (widget.training!['session_id'] as num).toInt();
+        await _client
+            .from('sessions')
+            .update({
+              ...baseMap,
+              'start_datetime': startDateTime.toUtc().toIso8601String(),
+              'end_timestamp': endDateTime.toUtc().toIso8601String(),
+            })
+            .eq('session_id', sessionId);
+        await NotificationService.sendTeamUpdate(
+          title: 'Training gewijzigd',
+          body: title,
+          teamId: _selectedTeamId!,
+          category: NotificationCategory.trainingChanges,
+        );
+        if (mounted) Navigator.of(context).pop(true);
+        return;
+      }
+
+      var date = DateTime(
+        _selectedDate.year,
+        _selectedDate.month,
+        _selectedDate.day,
+      );
       final last = DateTime(endDate.year, endDate.month, endDate.day);
       final inserts = <Map<String, dynamic>>[];
 
       while (!date.isAfter(last)) {
         final normalDate = DateTime(date.year, date.month, date.day);
-        final skipWeekday = _selectedWeekdays.isNotEmpty &&
+        final skipWeekday =
+            _selectedWeekdays.isNotEmpty &&
             !_selectedWeekdays.contains(date.weekday);
         final skipHoliday = _excludeHolidays && isDutchHoliday(date);
-        final skipExcluded = _excludedDates.any((d) =>
-            d.year == normalDate.year &&
-            d.month == normalDate.month &&
-            d.day == normalDate.day);
+        final skipExcluded = _excludedDates.any(
+          (d) =>
+              d.year == normalDate.year &&
+              d.month == normalDate.month &&
+              d.day == normalDate.day,
+        );
         if (!skipWeekday && !skipHoliday && !skipExcluded) {
           final s = _combine(date, _startTime);
           final e = _combine(date, _endTime);
@@ -439,6 +513,7 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
           title: 'Nieuwe training toegevoegd',
           body: '$title (${inserts.length}x)',
           teamId: teamId,
+          category: NotificationCategory.trainingChanges,
         );
       }
 
@@ -479,15 +554,18 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
               child: Row(
                 children: [
-                  IconButton(
-                    onPressed: _saving ? null : () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.arrow_back, color: AppColors.onBackground),
+                  AppBackButton(
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.of(context).pop(),
                   ),
-                  Text(
-                    'Team',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: AppColors.onBackground,
-                      fontWeight: FontWeight.w700,
+                  Expanded(
+                    child: Text(
+                      _isEditing ? 'Training wijzigen' : 'Training toevoegen',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: AppColors.onBackground,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],
@@ -496,7 +574,10 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
             const SizedBox(height: 8),
             GlassCard(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
                 child: DropdownButton<int>(
                   value: _selectedTeamId,
                   isExpanded: true,
@@ -530,7 +611,10 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
                 dense: true,
                 title: const Text(
                   'Titel',
-                  style: TextStyle(color: AppColors.onBackground, fontWeight: FontWeight.w500),
+                  style: TextStyle(
+                    color: AppColors.onBackground,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
                 subtitle: Text(
                   _teamTitle(),
@@ -552,19 +636,24 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
             const SizedBox(height: 8),
             GlassCard(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
                 child: DropdownButton<String>(
                   value: _selectedLocation,
                   isExpanded: true,
                   dropdownColor: AppColors.card,
                   underline: const SizedBox.shrink(),
-                  items: _locations
+                  items: {..._locations, _selectedLocation}
                       .map(
                         (l) => DropdownMenuItem<String>(
                           value: l,
                           child: Text(
                             l,
-                            style: const TextStyle(color: AppColors.onBackground),
+                            style: const TextStyle(
+                              color: AppColors.onBackground,
+                            ),
                           ),
                         ),
                       )
@@ -590,28 +679,57 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
             GlassCard(
               child: Column(
                 children: [
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.calendar_today, color: AppColors.onBackground),
-                    title: const Text('Startdatum', style: TextStyle(color: AppColors.onBackground, fontWeight: FontWeight.w500)),
-                    subtitle: Text(_formatDate(_selectedDate),
-                        style: const TextStyle(color: AppColors.textSecondary)),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.edit_calendar, color: AppColors.primary),
-                      onPressed: _pickDate,
+                  if (!_isEditing)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(
+                        Icons.calendar_today,
+                        color: AppColors.onBackground,
+                      ),
+                      title: const Text(
+                        'Startdatum',
+                        style: TextStyle(
+                          color: AppColors.onBackground,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      subtitle: Text(
+                        _formatDate(_selectedDate),
+                        style: const TextStyle(color: AppColors.textSecondary),
+                      ),
+                      trailing: IconButton(
+                        icon: const Icon(
+                          Icons.edit_calendar,
+                          color: AppColors.primary,
+                        ),
+                        onPressed: _pickDate,
+                      ),
                     ),
-                  ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.event, color: AppColors.onBackground),
-                    title: const Text('Einddatum', style: TextStyle(color: AppColors.onBackground, fontWeight: FontWeight.w500)),
+                    leading: const Icon(
+                      Icons.event,
+                      color: AppColors.onBackground,
+                    ),
+                    title: const Text(
+                      'Einddatum',
+                      style: TextStyle(
+                        color: AppColors.onBackground,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
                     subtitle: Text(
-                      _endDate == null ? 'Niet ingesteld (één training)' : _formatDate(_endDate!),
+                      _endDate == null
+                          ? 'Niet ingesteld (één training)'
+                          : _formatDate(_endDate!),
                       style: const TextStyle(color: AppColors.textSecondary),
                     ),
                     trailing: _endDate == null
                         ? IconButton(
-                            icon: const Icon(Icons.add_circle_outline, color: AppColors.primary),
+                            icon: const Icon(
+                              Icons.add_circle_outline,
+                              color: AppColors.primary,
+                            ),
                             onPressed: _pickEndDate,
                             tooltip: 'Meerdere trainingen toevoegen',
                           )
@@ -619,18 +737,24 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               IconButton(
-                                icon: const Icon(Icons.edit_calendar, color: AppColors.primary),
+                                icon: const Icon(
+                                  Icons.edit_calendar,
+                                  color: AppColors.primary,
+                                ),
                                 onPressed: _pickEndDate,
                               ),
                               IconButton(
-                                icon: const Icon(Icons.clear, color: AppColors.textSecondary),
+                                icon: const Icon(
+                                  Icons.clear,
+                                  color: AppColors.textSecondary,
+                                ),
                                 onPressed: _clearEndDate,
                                 tooltip: 'Eén training',
                               ),
                             ],
                           ),
                   ),
-                  if (_endDate != null) ...[
+                  if (!_isEditing && _endDate != null) ...[
                     const Divider(height: 1),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
@@ -667,40 +791,62 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
                       onChanged: (v) => setState(() => _excludeHolidays = v),
                       title: const Text(
                         'Feestdagen uitsluiten',
-                        style: TextStyle(color: AppColors.onBackground, fontWeight: FontWeight.w500),
+                        style: TextStyle(
+                          color: AppColors.onBackground,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                       subtitle: const Text(
                         'Kerst, Pasen, Koningsdag, etc. overslaan',
-                        style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                        style: TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 12,
+                        ),
                       ),
                       activeThumbColor: AppColors.primary,
                     ),
                     const Divider(height: 1),
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.event_busy, color: AppColors.onBackground),
+                      leading: const Icon(
+                        Icons.event_busy,
+                        color: AppColors.onBackground,
+                      ),
                       title: const Text(
                         'Data uitsluiten',
-                        style: TextStyle(color: AppColors.onBackground, fontWeight: FontWeight.w500),
+                        style: TextStyle(
+                          color: AppColors.onBackground,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                       subtitle: Text(
                         _excludedDates.isEmpty
                             ? 'Geen data uitgesloten'
                             : '${_excludedDates.length} datum(s) uitgesloten',
-                        style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                        style: const TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 12,
+                        ),
                       ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
-                            icon: const Icon(Icons.add_circle_outline, color: AppColors.primary),
+                            icon: const Icon(
+                              Icons.add_circle_outline,
+                              color: AppColors.primary,
+                            ),
                             onPressed: _addExcludedDate,
                             tooltip: 'Datum toevoegen om uit te sluiten',
                           ),
                           if (_excludedDates.isNotEmpty)
                             IconButton(
-                              icon: const Icon(Icons.clear_all, color: AppColors.textSecondary),
-                              onPressed: () => setState(() => _excludedDates.clear()),
+                              icon: const Icon(
+                                Icons.clear_all,
+                                color: AppColors.textSecondary,
+                              ),
+                              onPressed: () =>
+                                  setState(() => _excludedDates.clear()),
                               tooltip: 'Alles wissen',
                             ),
                         ],
@@ -712,39 +858,70 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
                         child: Wrap(
                           spacing: 8,
                           runSpacing: 8,
-                          children: (_excludedDates.toList()..sort((a, b) => a.compareTo(b)))
-                              .map((d) => Chip(
-                                    label: Text(_formatDate(d)),
-                                    deleteIcon: const Icon(
-                                        Icons.close, size: 18, color: AppColors.onBackground),
-                                    onDeleted: () {
-                                      setState(() {
-                                        _excludedDates.removeWhere((x) =>
-                                            x.year == d.year &&
-                                            x.month == d.month &&
-                                            x.day == d.day);
-                                      });
-                                    },
-                                  ))
-                              .toList(),
+                          children:
+                              (_excludedDates.toList()
+                                    ..sort((a, b) => a.compareTo(b)))
+                                  .map(
+                                    (d) => Chip(
+                                      label: Text(_formatDate(d)),
+                                      deleteIcon: const Icon(
+                                        Icons.close,
+                                        size: 18,
+                                        color: AppColors.onBackground,
+                                      ),
+                                      onDeleted: () {
+                                        setState(() {
+                                          _excludedDates.removeWhere(
+                                            (x) =>
+                                                x.year == d.year &&
+                                                x.month == d.month &&
+                                                x.day == d.day,
+                                          );
+                                        });
+                                      },
+                                    ),
+                                  )
+                                  .toList(),
                         ),
                       ),
                   ],
                   const Divider(height: 1),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.schedule, color: AppColors.onBackground),
-                    title: const Text('Starttijd', style: TextStyle(color: AppColors.onBackground, fontWeight: FontWeight.w500)),
-                    subtitle: Text(_formatTime(_startTime),
-                        style: const TextStyle(color: AppColors.textSecondary)),
+                    leading: const Icon(
+                      Icons.schedule,
+                      color: AppColors.onBackground,
+                    ),
+                    title: const Text(
+                      'Starttijd',
+                      style: TextStyle(
+                        color: AppColors.onBackground,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    subtitle: Text(
+                      _formatTime(_startTime),
+                      style: const TextStyle(color: AppColors.textSecondary),
+                    ),
                     onTap: _pickStartTime,
                   ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.schedule_outlined, color: AppColors.onBackground),
-                    title: const Text('Eindtijd', style: TextStyle(color: AppColors.onBackground, fontWeight: FontWeight.w500)),
-                    subtitle: Text(_formatTime(_endTime),
-                        style: const TextStyle(color: AppColors.textSecondary)),
+                    leading: const Icon(
+                      Icons.schedule_outlined,
+                      color: AppColors.onBackground,
+                    ),
+                    title: const Text(
+                      'Eindtijd',
+                      style: TextStyle(
+                        color: AppColors.onBackground,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    subtitle: Text(
+                      _formatTime(_endTime),
+                      style: const TextStyle(color: AppColors.textSecondary),
+                    ),
                     onTap: _pickEndTime,
                   ),
                 ],
@@ -753,7 +930,9 @@ class _AddTrainingPageState extends State<AddTrainingPage> {
 
             const SizedBox(height: 16),
             if (_saving)
-              const Center(child: CircularProgressIndicator(color: AppColors.primary)),
+              const Center(
+                child: CircularProgressIndicator(color: AppColors.primary),
+              ),
           ],
         ),
       ),

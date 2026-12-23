@@ -1,10 +1,14 @@
+import '../../utils/dutch_weekday.dart';
 import 'package:flutter/material.dart';
+import 'package:minerva_app/ui/notifications/notification_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:minerva_app/ui/app_colors.dart';
 import 'package:minerva_app/ui/app_user_context.dart';
 import 'package:minerva_app/ui/committees/committee_normalization.dart';
+import 'package:minerva_app/ui/components/app_filter_chip.dart';
 import 'package:minerva_app/ui/components/glass_card.dart';
+import 'package:minerva_app/ui/components/team_code_badge.dart';
 import 'package:minerva_app/ui/components/top_message.dart';
 import 'package:minerva_app/ui/bestuur/committee_profile_candidates.dart';
 import 'package:minerva_app/ui/display_name_overrides.dart'
@@ -71,31 +75,26 @@ class _BestuurTabState extends State<BestuurTab>
           children: [
             Padding(
               padding: AppColors.tabContentPadding,
-              child: GlassCard(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                showBorder: false,
-                showShadow: false,
-                child: TabBar(
-                  controller: _tabController,
-                  isScrollable: true,
-                  tabAlignment: TabAlignment.center,
-                  dividerColor: Colors.transparent,
-                  indicator: BoxDecoration(
-                    color: AppColors.darkBlue,
-                    borderRadius: BorderRadius.circular(AppColors.cardRadius),
-                  ),
-                  indicatorSize: TabBarIndicatorSize.tab,
-                  labelColor: AppColors.primary,
-                  unselectedLabelColor: AppColors.textSecondary,
-                  tabs: const [
-                    Tab(text: 'Commissies'),
-                    Tab(text: 'Trainingen'),
-                    Tab(text: 'Wedstrijden'),
-                    Tab(text: 'Aanmeldingen'),
-                  ],
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children:
+                      const [
+                        'Commissies',
+                        'Trainingen',
+                        'Wedstrijden',
+                        'Aanmeldingen',
+                      ].indexed.map((entry) {
+                        final index = entry.$1;
+                        return Padding(
+                          padding: EdgeInsets.only(left: index == 0 ? 0 : 8),
+                          child: AppFilterChip(
+                            label: entry.$2,
+                            selected: _tabController.index == index,
+                            onSelected: (_) => _tabController.animateTo(index),
+                          ),
+                        );
+                      }).toList(),
                 ),
               ),
             ),
@@ -190,7 +189,7 @@ class _BestuurTrainingenViewState extends State<_BestuurTrainingenView> {
     final s = start.toLocal();
     final e = (end ?? start.add(const Duration(hours: 2))).toLocal();
     String two(int n) => n.toString().padLeft(2, '0');
-    final date = '${two(s.day)}-${two(s.month)}-${s.year}';
+    final date = '${dutchWeekday(s)} ${two(s.day)}-${two(s.month)}-${s.year}';
     final st = '${two(s.hour)}:${two(s.minute)}';
     final et = '${two(e.hour)}:${two(e.minute)}';
     return '$date $st – $et';
@@ -199,7 +198,7 @@ class _BestuurTrainingenViewState extends State<_BestuurTrainingenView> {
   String _formatDate(DateTime dt) {
     final d = dt.toLocal();
     String two(int n) => n.toString().padLeft(2, '0');
-    return '${two(d.day)}-${two(d.month)}-${d.year}';
+    return '${dutchWeekday(d)} ${two(d.day)}-${two(d.month)}-${d.year}';
   }
 
   DateTime _startOfDayLocal(DateTime dt) {
@@ -431,7 +430,9 @@ class _BestuurTrainingenViewState extends State<_BestuurTrainingenView> {
                                   _teamNameById[teamId]!.trim(),
                                 )
                               : '(naam ontbreekt)');
-                    final title = (s['title'] ?? 'Training').toString().trim();
+                    final title = NevoboApi.displayTeamName(
+                      (s['title'] ?? 'Training').toString().trim(),
+                    );
                     final loc = (s['location'] ?? '').toString().trim();
                     final start = _parseDate(
                       s['start_datetime'] ?? s['start_timestamp'],
@@ -604,7 +605,7 @@ class _BestuurWedstrijdenViewState extends State<_BestuurWedstrijdenView> {
   String _formatDateTime(DateTime dt) {
     final d = dt.toLocal();
     String two(int v) => v.toString().padLeft(2, '0');
-    return '${two(d.day)}-${two(d.month)}-${d.year} ${two(d.hour)}:${two(d.minute)}';
+    return '${dutchWeekday(d)} ${two(d.day)}-${two(d.month)}-${d.year} ${two(d.hour)}:${two(d.minute)}';
   }
 
   String _matchKey({required String teamCode, required DateTime start}) {
@@ -787,6 +788,7 @@ class _BestuurWedstrijdenViewState extends State<_BestuurWedstrijdenView> {
             title: 'Wedstrijd geannuleerd',
             body: pushBody,
             teamId: teamId,
+            category: NotificationCategory.matchChanges,
             dedupeKey: 'match-cancelled:$key',
             cooldownSeconds: 300,
           );
@@ -798,6 +800,7 @@ class _BestuurWedstrijdenViewState extends State<_BestuurWedstrijdenView> {
             title: 'Wedstrijd geannuleerd',
             body: pushBody,
             teamCode: team.code,
+            category: NotificationCategory.matchChanges,
             dedupeKey: 'match-cancelled:$key',
             cooldownSeconds: 300,
           );
@@ -863,23 +866,49 @@ class _BestuurWedstrijdenViewState extends State<_BestuurWedstrijdenView> {
       color: AppColors.primary,
       onRefresh: _loadTeams,
       child: ListView.separated(
-        padding: const EdgeInsets.all(12),
-        itemCount: _teams.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
+        itemCount: _teams.length + 1,
+        separatorBuilder: (_, _) => const SizedBox.shrink(),
         itemBuilder: (context, i) {
-          final team = _teams[i];
+          if (i == 0) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Kies een team',
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    color: AppColors.onBackground,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Divider(
+                  height: 1,
+                  color: AppColors.darkBlue.withValues(alpha: 0.12),
+                ),
+              ],
+            );
+          }
+
+          final team = _teams[i - 1];
           final expanded = _expandedTeamCode == team.code;
           final loadingMatches = _loadingMatchesByTeam[team.code] == true;
           final matches = _matchesByTeam[team.code] ?? const [];
           final err = _errorByTeam[team.code];
 
-          return GlassCard(
-            padding: const EdgeInsets.all(14),
+          final code = NevoboApi.displayTeamCode(team.code);
+          return DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: AppColors.darkBlue.withValues(alpha: 0.12),
+                ),
+              ),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 InkWell(
-                  borderRadius: BorderRadius.circular(AppColors.cardRadius),
                   onTap: () {
                     _toggleExpanded(team.code);
                     if (!expanded) {
@@ -887,31 +916,36 @@ class _BestuurWedstrijdenViewState extends State<_BestuurWedstrijdenView> {
                       _ensureMatchesLoaded(team);
                     }
                   },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 68),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
                     child: Row(
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.darkBlue,
-                            borderRadius: BorderRadius.circular(
-                              AppColors.cardRadius,
-                            ),
-                          ),
-                          child: Text(
-                            NevoboApi.displayTeamCode(team.code),
-                            style: Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(
-                                  color: AppColors.primary,
-                                  fontWeight: FontWeight.w900,
+                        TeamCodeBadge(code: code),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Minerva $code',
+                                style: const TextStyle(
+                                  color: AppColors.onBackground,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
                                 ),
+                              ),
+                              const SizedBox(height: 3),
+                              const Text(
+                                'Wedstrijden beheren',
+                                style: TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        const Spacer(),
                         if (expanded && loadingMatches)
                           const SizedBox(
                             height: 16,
@@ -923,7 +957,8 @@ class _BestuurWedstrijdenViewState extends State<_BestuurWedstrijdenView> {
                           )
                         else
                           Icon(
-                            expanded ? Icons.expand_less : Icons.expand_more,
+                            expanded ? Icons.expand_less : Icons.chevron_right,
+                            size: 20,
                             color: AppColors.textSecondary,
                           ),
                       ],
@@ -933,7 +968,7 @@ class _BestuurWedstrijdenViewState extends State<_BestuurWedstrijdenView> {
                 if (!expanded)
                   const SizedBox.shrink()
                 else ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 4),
                   if (err != null)
                     Text(err, style: const TextStyle(color: AppColors.error))
                   else if (matches.isEmpty && !loadingMatches)
@@ -1073,6 +1108,7 @@ class _BestuurWedstrijdenViewState extends State<_BestuurWedstrijdenView> {
                         ),
                       );
                     }),
+                  const SizedBox(height: 4),
                 ],
               ],
             ),
@@ -1293,6 +1329,8 @@ class _BestuurCommissiesViewState extends State<_BestuurCommissiesView> {
 
     try {
       await _persistCommitteeOrder(reordered);
+      if (!mounted) return;
+      await _loadCommittees();
       if (!mounted) return;
       showTopMessage(context, 'Volgorde bijgewerkt.');
       setState(() => _savingOrder = false);

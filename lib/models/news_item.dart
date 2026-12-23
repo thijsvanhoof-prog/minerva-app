@@ -5,6 +5,8 @@ class NewsLink {
 
   const NewsLink({required this.url, this.label});
 
+  bool get isPdf => Uri.tryParse(url)?.path.toLowerCase().endsWith('.pdf') ?? false;
+
   String get displayLabel => (label != null && label!.trim().isNotEmpty)
       ? label!.trim()
       : _shortUrl(url);

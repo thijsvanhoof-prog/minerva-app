@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:minerva_app/ui/components/app_back_button.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:minerva_app/ui/components/glass_card.dart';
@@ -95,7 +96,11 @@ class _RegisterPageState extends State<RegisterPage> {
       return;
     }
     if (pass != passConfirm) {
-      showTopMessage(context, 'De wachtwoorden komen niet overeen.', isError: true);
+      showTopMessage(
+        context,
+        'De wachtwoorden komen niet overeen.',
+        isError: true,
+      );
       return;
     }
 
@@ -158,109 +163,112 @@ class _RegisterPageState extends State<RegisterPage> {
       child: Scaffold(
         backgroundColor: Colors.transparent,
         body: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(
-              16,
-              topPadding,
-              16,
-              16 + MediaQuery.paddingOf(context).bottom,
-            ),
-            children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: IconButton(
-                  onPressed: _loading ? null : () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.arrow_back),
-                ),
-              ),
-              GlassCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Registreren',
-                      style: TextStyle(
-                        color: AppColors.onBackground,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 20,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Maak een account aan met je e-mailadres.',
-                      style: TextStyle(color: AppColors.textSecondary),
-                    ),
-                    const SizedBox(height: 20),
-                    TextField(
-                      controller: _emailCtrl,
-                      keyboardType: TextInputType.emailAddress,
-                      autocorrect: false,
-                      style: const TextStyle(color: AppColors.onBackground),
-                      decoration: _dec('E-mail'),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _usernameCtrl,
-                      textCapitalization: TextCapitalization.words,
-                      style: const TextStyle(color: AppColors.onBackground),
-                      decoration: _dec('Gebruikersnaam'),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _passCtrl,
-                      obscureText: _obscurePass,
-                      style: const TextStyle(color: AppColors.onBackground),
-                      decoration: _dec('Wachtwoord').copyWith(
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            _obscurePass ? Icons.visibility_off : Icons.visibility,
-                            color: AppColors.iconMuted,
-                          ),
-                          onPressed: () =>
-                              setState(() => _obscurePass = !_obscurePass),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _passConfirmCtrl,
-                      obscureText: _obscureConfirm,
-                      style: const TextStyle(color: AppColors.onBackground),
-                      decoration: _dec('Wachtwoord bevestigen').copyWith(
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            _obscureConfirm ? Icons.visibility_off : Icons.visibility,
-                            color: AppColors.iconMuted,
-                          ),
-                          onPressed: () =>
-                              setState(() => _obscureConfirm = !_obscureConfirm),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    SizedBox(
-                      width: double.infinity,
-                      child: PrimaryButton(
-                        onPressed: _loading ? null : _register,
-                        loading: _loading,
-                        child: const Text('Account aanmaken'),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Center(
-                      child: TextButton(
-                        onPressed: _loading
-                            ? null
-                            : () => Navigator.of(context).pop(),
-                        child: const Text('Terug naar inloggen'),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            topPadding,
+            16,
+            16 + MediaQuery.paddingOf(context).bottom,
           ),
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: AppBackButton(
+                onPressed: _loading ? null : () => Navigator.of(context).pop(),
+              ),
+            ),
+            GlassCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Registreren',
+                    style: TextStyle(
+                      color: AppColors.onBackground,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 20,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Maak een account aan met je e-mailadres.',
+                    style: TextStyle(color: AppColors.textSecondary),
+                  ),
+                  const SizedBox(height: 20),
+                  TextField(
+                    controller: _emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
+                    autocorrect: false,
+                    style: const TextStyle(color: AppColors.onBackground),
+                    decoration: _dec('E-mail'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _usernameCtrl,
+                    textCapitalization: TextCapitalization.words,
+                    style: const TextStyle(color: AppColors.onBackground),
+                    decoration: _dec('Gebruikersnaam'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _passCtrl,
+                    obscureText: _obscurePass,
+                    style: const TextStyle(color: AppColors.onBackground),
+                    decoration: _dec('Wachtwoord').copyWith(
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscurePass
+                              ? Icons.visibility_off
+                              : Icons.visibility,
+                          color: AppColors.iconMuted,
+                        ),
+                        onPressed: () =>
+                            setState(() => _obscurePass = !_obscurePass),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _passConfirmCtrl,
+                    obscureText: _obscureConfirm,
+                    style: const TextStyle(color: AppColors.onBackground),
+                    decoration: _dec('Wachtwoord bevestigen').copyWith(
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscureConfirm
+                              ? Icons.visibility_off
+                              : Icons.visibility,
+                          color: AppColors.iconMuted,
+                        ),
+                        onPressed: () =>
+                            setState(() => _obscureConfirm = !_obscureConfirm),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    child: PrimaryButton(
+                      onPressed: _loading ? null : _register,
+                      loading: _loading,
+                      child: const Text('Account aanmaken'),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Center(
+                    child: TextButton(
+                      onPressed: _loading
+                          ? null
+                          : () => Navigator.of(context).pop(),
+                      child: const Text('Terug naar inloggen'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
+      ),
     );
   }
 }

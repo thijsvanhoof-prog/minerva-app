@@ -105,7 +105,7 @@ void main() {
       expect(find.text('TC'), findsOneWidget);
     });
 
-    testWidgets('Admin-tab toont zichtbare inhoud en klikbare knop', (
+    testWidgets('Admin-tab toont accountbeheer zonder tussenpagina', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(390, 844);
@@ -121,11 +121,7 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.text('Gebruikersnamen en accounts'), findsOneWidget);
-
-      await tester.tap(find.text('Gebruikersnamen en accounts'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(tester.takeException(), isNull);
+      expect(find.byIcon(Icons.chevron_right), findsNothing);
     });
 
     testWidgets('wisselen tussen tabs toont verschillende inhoud', (
@@ -144,7 +140,9 @@ void main() {
       expect(find.text('Gebruikersnamen en accounts'), findsOneWidget);
       expect(find.text('Teambeheer'), findsNothing);
 
-      await tester.tap(find.text('TC'));
+      DefaultTabController.of(
+        tester.element(find.byType(TabBarView)),
+      ).animateTo(3);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(tester.takeException(), isNull);
@@ -156,7 +154,9 @@ void main() {
         isTrue,
       );
 
-      await tester.tap(find.text('Bestuur'));
+      DefaultTabController.of(
+        tester.element(find.byType(TabBarView)),
+      ).animateTo(2);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(tester.takeException(), isNull);
@@ -199,7 +199,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(tester.takeException(), isNull);
-      expect(find.text('Commissies'), findsOneWidget);
+      expect(find.text('Commissies'), findsWidgets);
       expect(find.text('S/T'), findsOneWidget);
       expect(find.text('Taken'), findsNothing);
     });

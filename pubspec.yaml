@@ -1,7 +1,7 @@
 name: minerva_app
 description: Minerva verenigingsapp
 publish_to: "none"
-version: 4.4.5+39
+version: 5.0.4+73
 
 environment:
   sdk: ">=3.10.4 <4.0.0"
@@ -24,6 +24,8 @@ dependencies:
   firebase_core: ^3.8.1
   firebase_messaging: ^15.1.5
   flutter_dotenv: ^5.2.1
+  file_picker: ^11.0.3
+  pdfrx: ^2.4.7
 
 dependency_overrides:
   # Workaround: path_provider_foundation 2.6.0 gebruikt objective_c 9.x native assets;

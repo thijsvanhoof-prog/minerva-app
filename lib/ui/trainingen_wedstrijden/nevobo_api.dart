@@ -4,6 +4,15 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'package:minerva_app/data/local_data_cache.dart';
+
+class _TimedFuture<T> {
+  final DateTime startedAt;
+  final Future<T> future;
+
+  const _TimedFuture({required this.startedAt, required this.future});
+}
+
 class NevoboTeam {
   final String code; // e.g. HS1, DS1, JB1, MB1
   final String category; // e.g. heren, dames, jongens-b, meiden-b
@@ -67,15 +76,26 @@ class NevoboStandingEntry {
 class NevoboApi {
   NevoboApi._();
 
+  static const Duration _scheduleCacheTtl = Duration(minutes: 5);
+  static final Map<String, _TimedFuture<List<NevoboMatch>>> _matchesCache = {};
+  static final Map<String, _TimedFuture<List<NevoboStandingEntry>>>
+  _standingsCache = {};
+
   static final Map<String, String> _teamNameCacheByPath = {};
   static final Map<String, NevoboTeam> _resolvedTeamByCode = {};
+  // Reuse connections and share simultaneous lookups between teams.
+  static final _client = http.Client();
+  static final _namesInFlight = <String, Future<String>>{};
+  static final _venuesInFlight = <String, Future<String?>>{};
+  static final _teamsInFlight = <String, Future<NevoboTeam>>{};
   static final Map<String, String> _iriNameCache = {};
   static final Map<String, String> _sporthalCache = {};
 
   static NevoboTeam? teamFromCode(String code) => _fromCode(code);
 
   /// Path of the resolved team after a successful standings fetch (e.g. /competitie/teams/ckm0v2o/dames/1).
-  static String? resolvedTeamPath(String code) => _resolvedTeamByCode[code]?.teamPath;
+  static String? resolvedTeamPath(String code) =>
+      _resolvedTeamByCode[code]?.teamPath;
 
   /// Weergavenaam: MR → XR (recreanten/mix). Gebruik overal waar teamcodes/namen aan de gebruiker getoond worden.
   static String displayTeamCode(String code) {
@@ -84,10 +104,38 @@ class NevoboApi {
     return normalized;
   }
 
-  /// Weergavenaam voor volledige teamnaam: "Minerva MR1" → "Minerva XR1".
+  /// Consistente weergavenaam voor Minerva-teams. Losse codes en lokale
+  /// beschrijvende namen krijgen het clubvoorvoegsel; Volley Stars behouden
+  /// hun eigen naam en namen van tegenstanders worden niet aangepast.
   static String displayTeamName(String name) {
-    if (name.isEmpty) return name;
-    return name.replaceAllMapped(
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return name;
+    if (RegExp(
+      r'^volley\s*stars(?:\s+.*)?$',
+      caseSensitive: false,
+    ).hasMatch(trimmed)) {
+      return trimmed;
+    }
+
+    final codeMatch = RegExp(
+      r'^(?:minerva\s+)?(HS|DS|JA|JB|JC|JD|MA|MB|MC|MD|MR|XR)\s*(\d+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (codeMatch != null) {
+      final code = '${codeMatch.group(1)}${codeMatch.group(2)}';
+      return 'Minerva ${displayTeamCode(code)}';
+    }
+
+    final isLocalDescriptiveName = RegExp(
+      r'^(?:minerva\s+)?(?:dames|heren|jongens|meiden|meisjes|mix|recreanten?)\b',
+      caseSensitive: false,
+    ).hasMatch(trimmed);
+    if (isLocalDescriptiveName) {
+      final code = _deriveCodeFromDisplayName(trimmed);
+      if (code != null) return 'Minerva ${displayTeamCode(code)}';
+    }
+
+    return trimmed.replaceAllMapped(
       RegExp(r'\bMR(\d+)\b', caseSensitive: false),
       (m) => 'XR${m.group(1)}',
     );
@@ -97,7 +145,9 @@ class NevoboApi {
     final normalized = raw.trim().toUpperCase().replaceAll(' ', '');
 
     // Already a compact team code?
-    if (RegExp(r'^(HS|DS|JA|JB|JC|JD|MA|MB|MC|MD|MR|XR)\d+$').hasMatch(normalized)) {
+    if (RegExp(
+      r'^(HS|DS|JA|JB|JC|JD|MA|MB|MC|MD|MR|XR)\d+$',
+    ).hasMatch(normalized)) {
       // App uses XR as display alias for MR (recreanten/mix). Canonicalize to MR.
       if (normalized.startsWith('XR')) return 'MR${normalized.substring(2)}';
       return normalized;
@@ -147,7 +197,8 @@ class NevoboApi {
     return a.compareTo(b);
   }
 
-  static int compareTeams(NevoboTeam a, NevoboTeam b) => compareTeamCodes(a.code, b.code);
+  static int compareTeams(NevoboTeam a, NevoboTeam b) =>
+      compareTeamCodes(a.code, b.code);
 
   /// Compare user-facing team names using derived codes when possible.
   ///
@@ -223,20 +274,34 @@ class NevoboApi {
   static Future<Set<String>> loadTrainingOnlyTeamCodes({
     required SupabaseClient client,
   }) async {
-    final candidates = <String>['team_name', 'name', 'short_name', 'code', 'team_code', 'abbreviation'];
+    final candidates = <String>[
+      'team_name',
+      'name',
+      'short_name',
+      'code',
+      'team_code',
+      'abbreviation',
+    ];
     final season = currentSeason();
     for (final nameField in candidates) {
       try {
         List<Map<String, dynamic>> rows;
         try {
-          final res = await client.from('teams').select('$nameField, training_only, season').eq('season', season);
+          final res = await client
+              .from('teams')
+              .select('$nameField, training_only, season')
+              .eq('season', season);
           rows = (res as List<dynamic>).cast<Map<String, dynamic>>();
           if (rows.isEmpty) {
-            final fallback = await client.from('teams').select('$nameField, training_only');
+            final fallback = await client
+                .from('teams')
+                .select('$nameField, training_only');
             rows = (fallback as List<dynamic>).cast<Map<String, dynamic>>();
           }
         } catch (_) {
-          final res = await client.from('teams').select('$nameField, training_only');
+          final res = await client
+              .from('teams')
+              .select('$nameField, training_only');
           rows = (res as List<dynamic>).cast<Map<String, dynamic>>();
         }
         final codes = <String>{};
@@ -244,7 +309,9 @@ class NevoboApi {
           if (row['training_only'] == true) {
             final v = row[nameField]?.toString() ?? '';
             final code = extractCodeFromTeamName(v);
-            if (code != null && code.isNotEmpty) codes.add(code.trim().toUpperCase());
+            if (code != null && code.isNotEmpty) {
+              codes.add(code.trim().toUpperCase());
+            }
           }
         }
         return codes;
@@ -281,7 +348,9 @@ class NevoboApi {
 
     for (final nameField in candidates) {
       try {
-        final baseCols = excludeTrainingOnly ? '$nameField, training_only' : nameField;
+        final baseCols = excludeTrainingOnly
+            ? '$nameField, training_only'
+            : nameField;
         final selectCols = '$baseCols, nevobo_code';
         List<Map<String, dynamic>> rows;
         try {
@@ -306,16 +375,14 @@ class NevoboApi {
         for (final row in rows) {
           if (excludeTrainingOnly && row['training_only'] == true) continue;
           final v = row[nameField]?.toString() ?? '';
-          final code = extractCodeFromTeamName(v) ??
+          final code =
+              extractCodeFromTeamName(v) ??
               (row['nevobo_code'] as String?)?.trim().toUpperCase();
           if (code == null || code.isEmpty) continue;
           set.add(code);
         }
         if (set.isNotEmpty) {
-          final teams = set
-              .map(_fromCode)
-              .whereType<NevoboTeam>()
-              .toList()
+          final teams = set.map(_fromCode).whereType<NevoboTeam>().toList()
             ..sort(compareTeams);
           return teams;
         }
@@ -335,7 +402,8 @@ class NevoboApi {
 
   /// Zoals [loadTeamsFromSupabase] maar met team_id per team, voor sync van namen uit de API.
   /// Gebruikt eerst [loadAllTeamsFromSupabase] zodat we alle teams uit de tabel krijgen.
-  static Future<List<({NevoboTeam team, int? teamId})>> loadTeamsFromSupabaseWithIds({
+  static Future<List<({NevoboTeam team, int? teamId})>>
+  loadTeamsFromSupabaseWithIds({
     required SupabaseClient client,
     bool excludeTrainingOnly = false,
   }) async {
@@ -359,10 +427,22 @@ class NevoboApi {
     } catch (_) {}
 
     return [
-      (team: const NevoboTeam(code: 'HS1', category: 'heren', number: 1), teamId: null),
-      (team: const NevoboTeam(code: 'DS1', category: 'dames', number: 1), teamId: null),
-      (team: const NevoboTeam(code: 'JB1', category: 'jongens-b', number: 1), teamId: null),
-      (team: const NevoboTeam(code: 'MB1', category: 'meiden-b', number: 1), teamId: null),
+      (
+        team: const NevoboTeam(code: 'HS1', category: 'heren', number: 1),
+        teamId: null,
+      ),
+      (
+        team: const NevoboTeam(code: 'DS1', category: 'dames', number: 1),
+        teamId: null,
+      ),
+      (
+        team: const NevoboTeam(code: 'JB1', category: 'jongens-b', number: 1),
+        teamId: null,
+      ),
+      (
+        team: const NevoboTeam(code: 'MB1', category: 'meiden-b', number: 1),
+        teamId: null,
+      ),
     ];
   }
 
@@ -385,14 +465,24 @@ class NevoboApi {
           final id = (row['team_id'] as num?)?.toInt();
           if (id == null) continue;
           final name = (row['team_name'] as String?)?.toString().trim() ?? '';
-          result.add((teamId: id, name: name.isEmpty ? '(naam ontbreekt)' : name));
+          result.add((
+            teamId: id,
+            name: name.isEmpty ? '(naam ontbreekt)' : name,
+          ));
         }
         if (result.isNotEmpty) return result;
       }
     } catch (_) {}
 
     const idFields = ['team_id', 'id'];
-    const nameFields = ['team_name', 'name', 'short_name', 'code', 'team_code', 'abbreviation'];
+    const nameFields = [
+      'team_name',
+      'name',
+      'short_name',
+      'code',
+      'team_code',
+      'abbreviation',
+    ];
 
     for (final idField in idFields) {
       for (final nameField in nameFields) {
@@ -413,7 +503,10 @@ class NevoboApi {
             final id = (row[idField] as num?)?.toInt();
             if (id == null) continue;
             final name = (row[nameField] as String?)?.toString().trim() ?? '';
-            result.add((teamId: id, name: name.isEmpty ? '(naam ontbreekt)' : name));
+            result.add((
+              teamId: id,
+              name: name.isEmpty ? '(naam ontbreekt)' : name,
+            ));
           }
           if (result.isNotEmpty) return result;
         } catch (_) {}
@@ -446,8 +539,9 @@ class NevoboApi {
 
   static NevoboTeam? _fromCode(String code) {
     final normalized = code.trim().toUpperCase().replaceAll(' ', '');
-    final m = RegExp(r'^(HS|DS|JA|JB|JC|JD|MA|MB|MC|MD|MR|XR)(\d+)$')
-        .firstMatch(normalized);
+    final m = RegExp(
+      r'^(HS|DS|JA|JB|JC|JD|MA|MB|MC|MD|MR|XR)(\d+)$',
+    ).firstMatch(normalized);
     if (m == null) return null;
     var prefix = m.group(1)!;
     final number = int.tryParse(m.group(2)!) ?? 1;
@@ -460,23 +554,55 @@ class NevoboApi {
       case 'DS':
         return NevoboTeam(code: normalized, category: 'dames', number: number);
       case 'JA':
-        return NevoboTeam(code: normalized, category: 'jongens-a', number: number);
+        return NevoboTeam(
+          code: normalized,
+          category: 'jongens-a',
+          number: number,
+        );
       case 'JB':
-        return NevoboTeam(code: normalized, category: 'jongens-b', number: number);
+        return NevoboTeam(
+          code: normalized,
+          category: 'jongens-b',
+          number: number,
+        );
       case 'MB':
         // In the previous working implementation, MB mapped to "meiden-b".
-        return NevoboTeam(code: normalized, category: 'meiden-b', number: number);
+        return NevoboTeam(
+          code: normalized,
+          category: 'meiden-b',
+          number: number,
+        );
       case 'JC':
         // Likely "jongens-c" – if Nevobo uses another value, we'll resolve dynamically.
-        return NevoboTeam(code: normalized, category: 'jongens-c', number: number);
+        return NevoboTeam(
+          code: normalized,
+          category: 'jongens-c',
+          number: number,
+        );
       case 'JD':
-        return NevoboTeam(code: normalized, category: 'jongens-d', number: number);
+        return NevoboTeam(
+          code: normalized,
+          category: 'jongens-d',
+          number: number,
+        );
       case 'MA':
-        return NevoboTeam(code: normalized, category: 'meiden-a', number: number);
+        return NevoboTeam(
+          code: normalized,
+          category: 'meiden-a',
+          number: number,
+        );
       case 'MC':
-        return NevoboTeam(code: normalized, category: 'meiden-c', number: number);
+        return NevoboTeam(
+          code: normalized,
+          category: 'meiden-c',
+          number: number,
+        );
       case 'MD':
-        return NevoboTeam(code: normalized, category: 'meiden-d', number: number);
+        return NevoboTeam(
+          code: normalized,
+          category: 'meiden-d',
+          number: number,
+        );
       case 'MR':
         // Mixed/recreanten naming differs; we'll resolve dynamically.
         return NevoboTeam(code: normalized, category: 'mix', number: number);
@@ -511,6 +637,66 @@ class NevoboApi {
   /// we use for standings) and cache the first working one.
   static Future<List<NevoboMatch>> fetchMatchesForTeam({
     required NevoboTeam team,
+  }) {
+    final key = team.code.trim().toUpperCase();
+    return _cached(
+      cache: _matchesCache,
+      key: key,
+      loader: () => _fetchMatchesWithOfflineFallback(team),
+    );
+  }
+
+  static Future<List<NevoboMatch>> cachedFixtures(
+    NevoboTeam team, {
+    bool competition = false,
+    Duration maxAge = const Duration(hours: 12),
+    void Function(Duration)? onAge,
+  }) async {
+    final prefix = competition ? 'competition_v1' : 'nevobo_matches';
+    final rows = await LocalDataCache.read(
+      '${prefix}_${team.code.toUpperCase()}',
+      maxAge: maxAge,
+      onAge: onAge,
+    );
+    if (rows is! List) return [];
+    try {
+      return rows
+          .map((row) => _matchFromJson(Map<String, dynamic>.from(row as Map)))
+          .where((m) => m.start != null)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<List<NevoboMatch>> _fetchMatchesWithOfflineFallback(
+    NevoboTeam team,
+  ) async {
+    final cacheKey = 'nevobo_matches_${team.code.toUpperCase()}';
+    final recent = await cachedFixtures(team, maxAge: _scheduleCacheTtl);
+    if (recent.isNotEmpty) return recent;
+    try {
+      final matches = await _fetchMatchesForTeam(team: team);
+      await LocalDataCache.saveSnapshot(
+        cacheKey,
+        matches.map(_matchToJson).toList(),
+      );
+      return matches;
+    } catch (error) {
+      final cached = await LocalDataCache.read(cacheKey);
+      if (cached is List) {
+        final matches = cached
+            .whereType<Map>()
+            .map((row) => _matchFromJson(Map<String, dynamic>.from(row)))
+            .toList();
+        if (matches.isNotEmpty) return matches;
+      }
+      rethrow;
+    }
+  }
+
+  static Future<List<NevoboMatch>> _fetchMatchesForTeam({
+    required NevoboTeam team,
   }) async {
     final resolved = await _resolveTeam(team);
     final candidates = _categoryCandidates(team.code, resolved.category);
@@ -536,7 +722,9 @@ class NevoboApi {
           _resolvedTeamByCode[team.code] = probeTeam;
           return parsed;
         }
-        lastError = Exception('ICS HTTP ${res.statusCode} (${probeTeam.icsUrl})');
+        lastError = Exception(
+          'ICS HTTP ${res.statusCode} (${probeTeam.icsUrl})',
+        );
         // For 404 we definitely want to try other candidates.
         // For other statuses, we still try next candidates (best effort).
       } catch (e) {
@@ -544,7 +732,8 @@ class NevoboApi {
       }
     }
 
-    throw lastError ?? Exception('ICS error (geen categorie gevonden) voor ${team.code}');
+    throw lastError ??
+        Exception('ICS error (geen categorie gevonden) voor ${team.code}');
   }
 
   /// Fetch wedstrijden (incl. uitslagen) via de officiële competitie API.
@@ -554,30 +743,49 @@ class NevoboApi {
   static Future<List<NevoboMatch>> fetchMatchesForTeamViaCompetitionApi({
     required NevoboTeam team,
   }) async {
+    return _cached(
+      cache: _matchesCache,
+      key: 'competition:${team.code.toUpperCase()}',
+      loader: () async {
+        final matches = await _competitionMatches(team);
+        await LocalDataCache.saveSnapshot(
+          'competition_v1_${team.code.toUpperCase()}',
+          matches.map(matchSnapshot).toList(),
+        );
+        return matches;
+      },
+    );
+  }
+
+  static Future<List<NevoboMatch>> _competitionMatches(NevoboTeam team) async {
     final resolved = await _resolveTeam(team);
     final candidates = _categoryCandidates(team.code, resolved.category);
 
     Exception? lastError;
     for (final category in candidates) {
-      final teamPath = '/competitie/teams/${team.clubIdLower}/${category.toLowerCase()}/${team.number}';
+      final teamPath =
+          '/competitie/teams/${team.clubIdLower}/${category.toLowerCase()}/${team.number}';
       final uri = Uri.parse(
         'https://api.nevobo.nl/competitie/wedstrijden?team=${Uri.encodeComponent(teamPath)}',
       );
 
       try {
-        final res = await http.get(
-          uri,
-          headers: const {'Accept': 'application/json'},
-        );
+        final res = await _client
+            .get(uri, headers: const {'Accept': 'application/json'})
+            .timeout(const Duration(seconds: 12));
         if (res.statusCode != 200) {
-          lastError = Exception('Wedstrijden HTTP ${res.statusCode} ($teamPath)');
+          lastError = Exception(
+            'Wedstrijden HTTP ${res.statusCode} ($teamPath)',
+          );
           continue;
         }
 
         final decoded = jsonDecode(utf8.decode(res.bodyBytes));
         final list = _asList(decoded);
         if (list == null) {
-          lastError = Exception('Onverwachte response voor wedstrijden ($teamPath)');
+          lastError = Exception(
+            'Onverwachte response voor wedstrijden ($teamPath)',
+          );
           continue;
         }
 
@@ -588,28 +796,33 @@ class NevoboApi {
 
           final tijdstip = m['tijdstip']?.toString();
           final start = _parseDateTime(tijdstip);
-          final lengteMin = (m['lengte'] is num) ? (m['lengte'] as num).toInt() : int.tryParse('${m['lengte'] ?? ''}');
-          final end = (start != null && (lengteMin ?? 0) > 0) ? start.add(Duration(minutes: lengteMin!)) : null;
+          final lengteMin = (m['lengte'] is num)
+              ? (m['lengte'] as num).toInt()
+              : int.tryParse('${m['lengte'] ?? ''}');
+          final end = (start != null && (lengteMin ?? 0) > 0)
+              ? start.add(Duration(minutes: lengteMin!))
+              : null;
 
           final statusObj = m['status'];
-          final status = statusObj is Map ? (statusObj['waarde']?.toString()) : statusObj?.toString();
+          final status = statusObj is Map
+              ? (statusObj['waarde']?.toString())
+              : statusObj?.toString();
 
           final eindstand = _asIntList(m['eindstand']);
           final volledigeUitslag = m['volledigeUitslag']?.toString();
           final urlDwf = m['urlDwf']?.toString();
 
           final teams = _asStringList(m['teams']);
-          final teamNames = <String>[];
-          for (final iri in teams) {
-            final name = await _resolveIriName(iri);
-            teamNames.add(name);
-          }
+          final sporthalIri = m['sporthal']?.toString();
+          final (teamNames, sporthal) = await (
+            Future.wait(teams.map(_resolveIriName)),
+            sporthalIri == null || sporthalIri.isEmpty
+                ? Future<String?>.value()
+                : _resolveSporthal(sporthalIri),
+          ).wait;
           final summary = teamNames.length >= 2
               ? '${teamNames[0]} - ${teamNames[1]}'
               : (teamNames.isNotEmpty ? teamNames.join(' - ') : 'Wedstrijd');
-
-          final sporthalIri = m['sporthal']?.toString();
-          final sporthal = sporthalIri == null || sporthalIri.isEmpty ? null : await _resolveSporthal(sporthalIri);
 
           out.add(
             NevoboMatch(
@@ -633,14 +846,21 @@ class NevoboApi {
           return sa.compareTo(sb);
         });
 
-        _resolvedTeamByCode[team.code] = NevoboTeam(code: team.code, category: category, number: team.number);
+        _resolvedTeamByCode[team.code] = NevoboTeam(
+          code: team.code,
+          category: category,
+          number: team.number,
+        );
         return out;
       } catch (e) {
         lastError = Exception('Wedstrijden error ($e) ($teamPath)');
       }
     }
 
-    throw lastError ?? Exception('Wedstrijden error (geen categorie gevonden) voor ${team.code}');
+    throw lastError ??
+        Exception(
+          'Wedstrijden error (geen categorie gevonden) voor ${team.code}',
+        );
   }
 
   static List<NevoboMatch> _parseIcs(String ics) {
@@ -707,7 +927,9 @@ class NevoboApi {
       if (raw.contains('T')) {
         final d = raw.substring(0, 8);
         final rest = raw.substring(9);
-        final t = rest.length >= 6 ? rest.substring(0, 6) : rest.padRight(6, '0');
+        final t = rest.length >= 6
+            ? rest.substring(0, 6)
+            : rest.padRight(6, '0');
         final suffix = rest.length > 6 ? rest.substring(6) : '';
         final iso =
             '${d.substring(0, 4)}-${d.substring(4, 6)}-${d.substring(6, 8)}T'
@@ -764,11 +986,23 @@ class NevoboApi {
     required int second,
   }) {
     final offsetHours = _netherlandsUtcOffsetHours(year, month, day, hour);
-    return DateTime.utc(year, month, day, hour - offsetHours, minute, second).toLocal();
+    return DateTime.utc(
+      year,
+      month,
+      day,
+      hour - offsetHours,
+      minute,
+      second,
+    ).toLocal();
   }
 
   /// EU DST-regels voor Nederland (CET +1, CEST +2).
-  static int _netherlandsUtcOffsetHours(int year, int month, int day, int hour) {
+  static int _netherlandsUtcOffsetHours(
+    int year,
+    int month,
+    int day,
+    int hour,
+  ) {
     final instant = DateTime.utc(year, month, day, hour);
     final dstStart = _euDstTransitionUtc(year, 3);
     final dstEnd = _euDstTransitionUtc(year, 10);
@@ -784,7 +1018,15 @@ class NevoboApi {
     return DateTime.utc(year, month, day, 1);
   }
 
-  static Future<NevoboTeam> _resolveTeam(NevoboTeam team) async {
+  static Future<NevoboTeam> _resolveTeam(NevoboTeam team) =>
+      _teamsInFlight.putIfAbsent(
+        team.code,
+        () => _resolveTeamOnce(team).whenComplete(() {
+          _teamsInFlight.remove(team.code);
+        }),
+      );
+
+  static Future<NevoboTeam> _resolveTeamOnce(NevoboTeam team) async {
     final cached = _resolvedTeamByCode[team.code];
     if (cached != null) return cached;
 
@@ -796,10 +1038,15 @@ class NevoboApi {
         'https://api.nevobo.nl/competitie/pouleindelingen?team=${Uri.encodeComponent(teamPath)}',
       );
       try {
-        final res = await http.get(probe);
+        final res = await _client
+            .get(probe)
+            .timeout(const Duration(seconds: 8));
         if (res.statusCode == 200) {
-          final resolved =
-              NevoboTeam(code: team.code, category: category, number: team.number);
+          final resolved = NevoboTeam(
+            code: team.code,
+            category: category,
+            number: team.number,
+          );
           _resolvedTeamByCode[team.code] = resolved;
           return resolved;
         }
@@ -904,7 +1151,10 @@ class NevoboApi {
 
   static List<String> _asStringList(dynamic value) {
     if (value is List) {
-      return value.map((e) => e?.toString() ?? '').where((s) => s.isNotEmpty).toList();
+      return value
+          .map((e) => e?.toString() ?? '')
+          .where((s) => s.isNotEmpty)
+          .toList();
     }
     return const [];
   }
@@ -913,7 +1163,6 @@ class NevoboApi {
     if (value is List) {
       final out = <int>[];
       for (final v in value) {
-        if (v is int) out.add(v);
         if (v is num) out.add(v.toInt());
         if (v is String) {
           final p = int.tryParse(v.trim());
@@ -925,12 +1174,22 @@ class NevoboApi {
     return null;
   }
 
-  static Future<String> _resolveIriName(String iri) async {
+  static Future<String> _resolveIriName(String iri) =>
+      _namesInFlight.putIfAbsent(
+        iri,
+        () => _resolveIriNameOnce(iri).whenComplete(() {
+          _namesInFlight.remove(iri);
+        }),
+      );
+
+  static Future<String> _resolveIriNameOnce(String iri) async {
     final cached = _iriNameCache[iri];
     if (cached != null) return cached;
     try {
       final url = iri.startsWith('http') ? iri : 'https://api.nevobo.nl$iri';
-      final res = await http.get(Uri.parse(url), headers: const {'Accept': 'application/json'});
+      final res = await _client
+          .get(Uri.parse(url), headers: const {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) {
         _iriNameCache[iri] = iri;
         return iri;
@@ -939,10 +1198,26 @@ class NevoboApi {
       String? name;
       if (decoded is Map) {
         final m = decoded.cast<String, dynamic>();
-        name = _readString(m, const ['naam', 'name', 'teamNaam', 'teamnaam', 'omschrijving', 'displayName']);
-      } else if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+        name = _readString(m, const [
+          'naam',
+          'name',
+          'teamNaam',
+          'teamnaam',
+          'omschrijving',
+          'displayName',
+        ]);
+      } else if (decoded is List &&
+          decoded.isNotEmpty &&
+          decoded.first is Map) {
         final m = (decoded.first as Map).cast<String, dynamic>();
-        name = _readString(m, const ['naam', 'name', 'teamNaam', 'teamnaam', 'omschrijving', 'displayName']);
+        name = _readString(m, const [
+          'naam',
+          'name',
+          'teamNaam',
+          'teamnaam',
+          'omschrijving',
+          'displayName',
+        ]);
       }
       final v = (name == null || name.trim().isEmpty) ? iri : name.trim();
       _iriNameCache[iri] = v;
@@ -953,12 +1228,22 @@ class NevoboApi {
     }
   }
 
-  static Future<String?> _resolveSporthal(String iri) async {
+  static Future<String?> _resolveSporthal(String iri) =>
+      _venuesInFlight.putIfAbsent(
+        iri,
+        () => _resolveSporthalOnce(iri).whenComplete(() {
+          _venuesInFlight.remove(iri);
+        }),
+      );
+
+  static Future<String?> _resolveSporthalOnce(String iri) async {
     final cached = _sporthalCache[iri];
     if (cached != null) return cached.isEmpty ? null : cached;
     try {
       final url = iri.startsWith('http') ? iri : 'https://api.nevobo.nl$iri';
-      final res = await http.get(Uri.parse(url), headers: const {'Accept': 'application/json'});
+      final res = await _client
+          .get(Uri.parse(url), headers: const {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) {
         _sporthalCache[iri] = '';
         return null;
@@ -983,7 +1268,8 @@ class NevoboApi {
       if (adres is Map) {
         final a = adres.cast<String, dynamic>();
         final straat = _readString(a, const ['straat', 'street']) ?? '';
-        final huisnr = _readString(a, const ['huisnummer', 'number', 'huisnr']) ?? '';
+        final huisnr =
+            _readString(a, const ['huisnummer', 'number', 'huisnr']) ?? '';
         final postcode = _readString(a, const ['postcode', 'zip']) ?? '';
         final p = _readString(a, const ['plaats', 'city']) ?? plaats;
         final parts = <String>[
@@ -1019,7 +1305,8 @@ class NevoboApi {
     final a = teamCode.trim().toUpperCase();
 
     for (final s in standings) {
-      if (s.teamPath != null && s.teamPath!.trim().toLowerCase().replaceAll(r'\', '/') == normPath) {
+      if (s.teamPath != null &&
+          s.teamPath!.trim().toLowerCase().replaceAll(r'\', '/') == normPath) {
         return true;
       }
       final name = s.teamName.trim().toLowerCase();
@@ -1027,8 +1314,16 @@ class NevoboApi {
       final extracted = extractCodeFromTeamName(s.teamName);
       if (extracted == null || extracted.isEmpty) continue;
       final b = extracted.trim().toUpperCase();
-      if (a.startsWith('XR') && b.startsWith('MR') && a.substring(2) == b.substring(2)) return true;
-      if (b.startsWith('XR') && a.startsWith('MR') && b.substring(2) == a.substring(2)) return true;
+      if (a.startsWith('XR') &&
+          b.startsWith('MR') &&
+          a.substring(2) == b.substring(2)) {
+        return true;
+      }
+      if (b.startsWith('XR') &&
+          a.startsWith('MR') &&
+          b.substring(2) == a.substring(2)) {
+        return true;
+      }
       if (a == b) return true;
     }
     return false;
@@ -1036,12 +1331,51 @@ class NevoboApi {
 
   static Future<List<NevoboStandingEntry>> fetchStandingsForTeam({
     required NevoboTeam team,
+  }) {
+    final key = team.code.trim().toUpperCase();
+    return _cached(
+      cache: _standingsCache,
+      key: key,
+      loader: () => _fetchStandingsWithOfflineFallback(team),
+    );
+  }
+
+  static Future<List<NevoboStandingEntry>> _fetchStandingsWithOfflineFallback(
+    NevoboTeam team,
+  ) async {
+    final cacheKey = 'nevobo_standings_${team.code.toUpperCase()}';
+    try {
+      final standings = await _fetchStandingsForTeam(team: team);
+      await LocalDataCache.write(
+        cacheKey,
+        standings.map(_standingToJson).toList(),
+      );
+      return standings;
+    } catch (error) {
+      final cached = await LocalDataCache.read(cacheKey);
+      if (cached is List) {
+        final standings = cached
+            .whereType<Map>()
+            .map((row) => _standingFromJson(Map<String, dynamic>.from(row)))
+            .toList();
+        if (standings.isNotEmpty) return standings;
+      }
+      rethrow;
+    }
+  }
+
+  static Future<List<NevoboStandingEntry>> _fetchStandingsForTeam({
+    required NevoboTeam team,
   }) async {
     final candidates = _categoryCandidates(team.code, team.category);
     Exception? lastError;
 
     for (final category in candidates) {
-      final probeTeam = NevoboTeam(code: team.code, category: category, number: team.number);
+      final probeTeam = NevoboTeam(
+        code: team.code,
+        category: category,
+        number: team.number,
+      );
       final teamPath = probeTeam.teamPath;
 
       try {
@@ -1050,14 +1384,18 @@ class NevoboApi {
         );
         final teamRes = await http.get(teamUri);
         if (teamRes.statusCode != 200) {
-          lastError = Exception('Team poule HTTP ${teamRes.statusCode} ($teamPath)');
+          lastError = Exception(
+            'Team poule HTTP ${teamRes.statusCode} ($teamPath)',
+          );
           continue;
         }
 
         final decodedTeam = jsonDecode(utf8.decode(teamRes.bodyBytes));
         final poulePath = _extractPoulePath(decodedTeam);
         if (poulePath == null || poulePath.isEmpty) {
-          lastError = Exception('Kon poule niet bepalen voor ${team.code} ($teamPath)');
+          lastError = Exception(
+            'Kon poule niet bepalen voor ${team.code} ($teamPath)',
+          );
           continue;
         }
 
@@ -1075,13 +1413,17 @@ class NevoboApi {
         final standings = await _resolveStandingNames(rawStandings);
 
         if (!_standingsContainTeam(standings, team.code, teamPath)) {
-          lastError = Exception('Poule bevat niet Minerva ${team.code} ($teamPath)');
+          lastError = Exception(
+            'Poule bevat niet Minerva ${team.code} ($teamPath)',
+          );
           continue;
         }
 
         _resolvedTeamByCode[team.code] = probeTeam;
         if (kDebugMode) {
-          debugPrint('Nevobo standings: ${team.code} -> ${standings.length} entries (category: $category)');
+          debugPrint(
+            'Nevobo standings: ${team.code} -> ${standings.length} entries (category: $category)',
+          );
         }
         return standings;
       } catch (e) {
@@ -1092,13 +1434,112 @@ class NevoboApi {
     throw lastError ?? Exception('Kon standen niet laden voor ${team.code}');
   }
 
+  /// Starts the network work needed by the Teams and Overview tabs early.
+  /// Calls for the same team share one future, so preloading never duplicates a
+  /// request that a widget has already started.
+  static Future<void> preloadTeamData(Iterable<String> teamCodes) async {
+    final teams = teamCodes
+        .map((code) => teamFromCode(code))
+        .whereType<NevoboTeam>()
+        .toList();
+
+    // Keep room for the club calendar. Standings load on demand.
+    for (final team in teams) {
+      try {
+        await fetchMatchesForTeam(team: team);
+      } catch (_) {
+        // The selected team can retry when opened.
+      }
+    }
+  }
+
+  static Future<T> _cached<T>({
+    required Map<String, _TimedFuture<T>> cache,
+    required String key,
+    required Future<T> Function() loader,
+  }) {
+    final now = DateTime.now();
+    final existing = cache[key];
+    if (existing != null &&
+        now.difference(existing.startedAt) < _scheduleCacheTtl) {
+      return existing.future;
+    }
+
+    late final Future<T> future;
+    future = loader().catchError((Object error, StackTrace stackTrace) {
+      if (identical(cache[key]?.future, future)) cache.remove(key);
+      Error.throwWithStackTrace(error, stackTrace);
+    });
+    cache[key] = _TimedFuture(startedAt: now, future: future);
+    return future;
+  }
+
+  // Calendar snapshots contain public fixture details only.
+  static Map<String, dynamic> matchSnapshot(NevoboMatch match) => {
+    'summary': match.summary,
+    'start': match.start?.toIso8601String(),
+    'location': match.location,
+    'eindstand': match.eindstand,
+    'volledige_uitslag': match.volledigeUitslag,
+  };
+
+  static NevoboMatch matchFromSnapshot(Map<String, dynamic> row) =>
+      _matchFromJson(row);
+
+  static Map<String, dynamic> _matchToJson(NevoboMatch match) => {
+    'summary': match.summary,
+    'start': match.start?.toIso8601String(),
+    'end': match.end?.toIso8601String(),
+    'location': match.location,
+    'description': match.description,
+    'eindstand': match.eindstand,
+    'volledige_uitslag': match.volledigeUitslag,
+    'status': match.status,
+    'url_dwf': match.urlDwf,
+  };
+
+  static NevoboMatch _matchFromJson(Map<String, dynamic> row) => NevoboMatch(
+    summary: (row['summary'] ?? 'Wedstrijd').toString(),
+    start: DateTime.tryParse((row['start'] ?? '').toString()),
+    end: DateTime.tryParse((row['end'] ?? '').toString()),
+    location: row['location']?.toString(),
+    description: row['description']?.toString(),
+    eindstand: _asIntList(row['eindstand']),
+    volledigeUitslag: row['volledige_uitslag']?.toString(),
+    status: row['status']?.toString(),
+    urlDwf: row['url_dwf']?.toString(),
+  );
+
+  static Map<String, dynamic> _standingToJson(NevoboStandingEntry standing) => {
+    'position': standing.position,
+    'team_name': standing.teamName,
+    'team_path': standing.teamPath,
+    'played': standing.played,
+    'points': standing.points,
+  };
+
+  static NevoboStandingEntry _standingFromJson(Map<String, dynamic> row) =>
+      NevoboStandingEntry(
+        position: (row['position'] as num?)?.toInt() ?? 0,
+        teamName: (row['team_name'] ?? '').toString(),
+        teamPath: row['team_path']?.toString(),
+        played: (row['played'] as num?)?.toInt() ?? 0,
+        points: (row['points'] as num?)?.toInt() ?? 0,
+      );
+
   static String? _extractPoulePath(dynamic decoded) {
     // The endpoint may return multiple entries (e.g. first half / second half).
     // We try to pick the most relevant one for "now" (or otherwise the latest).
 
     String? extractFromMap(Map<String, dynamic> m) {
       // Direct keys
-      for (final k in const ['poule', 'pouleUrl', 'poule_path', 'poulePath', 'href']) {
+      for (final k in const [
+        'poule',
+        'pouleUrl',
+        'poule_path',
+        'poulePath',
+        'href',
+      ]) {
         final v = m[k];
         if (v is String && v.startsWith('/competitie/poules/')) return v;
         if (v is String && v.contains('/competitie/poules/')) {
@@ -1108,7 +1549,9 @@ class NevoboApi {
         if (v is Map) {
           final inner = v.cast<String, dynamic>();
           final url = inner['url'] ?? inner['href'] ?? inner['poule'];
-          if (url is String && url.startsWith('/competitie/poules/')) return url;
+          if (url is String && url.startsWith('/competitie/poules/')) {
+            return url;
+          }
         }
       }
 
@@ -1138,10 +1581,22 @@ class NevoboApi {
       final lowerPoulePath = poulePath.toLowerCase();
 
       DateTime? start = tryParseDate(
-        m['startDatum'] ?? m['startdatum'] ?? m['starts_at'] ?? m['start'] ?? m['beginDatum'] ?? m['begin'] ?? m['van'],
+        m['startDatum'] ??
+            m['startdatum'] ??
+            m['starts_at'] ??
+            m['start'] ??
+            m['beginDatum'] ??
+            m['begin'] ??
+            m['van'],
       );
       DateTime? end = tryParseDate(
-        m['eindDatum'] ?? m['einddatum'] ?? m['ends_at'] ?? m['end'] ?? m['tot'] ?? m['einde'] ?? m['datumTot'],
+        m['eindDatum'] ??
+            m['einddatum'] ??
+            m['ends_at'] ??
+            m['end'] ??
+            m['tot'] ??
+            m['einde'] ??
+            m['datumTot'],
       );
 
       // Prefer entries active "now"
@@ -1151,7 +1606,8 @@ class NevoboApi {
       if (startOk && endOk) score += 1_000_000;
 
       // Prefer second half / later phases if the API includes such text (common in poule path).
-      final looksSecondHalf = lowerPoulePath.contains('tweede-helft') ||
+      final looksSecondHalf =
+          lowerPoulePath.contains('tweede-helft') ||
           lowerPoulePath.contains('2e-helft') ||
           lowerPoulePath.contains('voorjaar') ||
           lowerPoulePath.contains('fase-2') ||
@@ -1159,7 +1615,8 @@ class NevoboApi {
           lowerText.contains('2e-helft') ||
           lowerText.contains('voorjaar') ||
           lowerText.contains('fase 2');
-      final looksFirstHalf = lowerPoulePath.contains('eerste-helft') ||
+      final looksFirstHalf =
+          lowerPoulePath.contains('eerste-helft') ||
           lowerPoulePath.contains('najaars') ||
           lowerText.contains('eerste-helft') ||
           lowerText.contains('najaars');
@@ -1200,7 +1657,9 @@ class NevoboApi {
             .where((p) => p.isNotEmpty)
             .toList();
         if (allPaths.isNotEmpty) {
-          debugPrint('Nevobo poule candidates: ${allPaths.join(' | ')} -> selected: $bestPath');
+          debugPrint(
+            'Nevobo poule candidates: ${allPaths.join(' | ')} -> selected: $bestPath',
+          );
         }
       }
       if (bestPath != null) return bestPath;
@@ -1224,8 +1683,10 @@ class NevoboApi {
       if (item is! Map) continue;
       final m = item.cast<String, dynamic>();
 
-      final pos = _readInt(m, const ['positie', 'plaats', 'rank', 'position']) ?? 0;
-      final played = _readInt(m, const ['gespeeld', 'wedstrijden', 'played']) ?? 0;
+      final pos =
+          _readInt(m, const ['positie', 'plaats', 'rank', 'position']) ?? 0;
+      final played =
+          _readInt(m, const ['gespeeld', 'wedstrijden', 'played']) ?? 0;
       final points = _readInt(m, const ['punten', 'point', 'points']) ?? 0;
 
       final teamPath = _extractTeamPath(m);
@@ -1234,7 +1695,9 @@ class NevoboApi {
       // Some APIs store the team as a nested object with a name.
       if (teamName.isEmpty && m['team'] is Map) {
         final t = (m['team'] as Map).cast<String, dynamic>();
-        teamName = _readString(t, const ['naam', 'name', 'teamNaam', 'teamnaam']) ?? '';
+        teamName =
+            _readString(t, const ['naam', 'name', 'teamNaam', 'teamnaam']) ??
+            '';
       }
       // Or as a URL/path string.
       if (teamName.isEmpty && m['team'] is String) {
@@ -1299,22 +1762,20 @@ class NevoboApi {
       await _resolveTeamName(p);
     }
 
-    return entries
-        .map((e) {
-          final p = e.teamPath;
-          if (p == null) return e;
-          final resolved = _teamNameCacheByPath[p];
-          if (resolved == null || resolved.trim().isEmpty) return e;
-          if (!e.teamName.startsWith('/competitie/teams/')) return e;
-          return NevoboStandingEntry(
-            position: e.position,
-            teamName: resolved,
-            teamPath: e.teamPath,
-            played: e.played,
-            points: e.points,
-          );
-        })
-        .toList();
+    return entries.map((e) {
+      final p = e.teamPath;
+      if (p == null) return e;
+      final resolved = _teamNameCacheByPath[p];
+      if (resolved == null || resolved.trim().isEmpty) return e;
+      if (!e.teamName.startsWith('/competitie/teams/')) return e;
+      return NevoboStandingEntry(
+        position: e.position,
+        teamName: resolved,
+        teamPath: e.teamPath,
+        played: e.played,
+        points: e.points,
+      );
+    }).toList();
   }
 
   static Future<void> _resolveTeamName(String teamPath) async {
@@ -1331,13 +1792,29 @@ class NevoboApi {
 
       if (decoded is Map) {
         final m = decoded.cast<String, dynamic>();
-        name = _readString(m, const ['naam', 'name', 'teamNaam', 'teamnaam', 'omschrijving']);
-      } else if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+        name = _readString(m, const [
+          'naam',
+          'name',
+          'teamNaam',
+          'teamnaam',
+          'omschrijving',
+        ]);
+      } else if (decoded is List &&
+          decoded.isNotEmpty &&
+          decoded.first is Map) {
         final m = (decoded.first as Map).cast<String, dynamic>();
-        name = _readString(m, const ['naam', 'name', 'teamNaam', 'teamnaam', 'omschrijving']);
+        name = _readString(m, const [
+          'naam',
+          'name',
+          'teamNaam',
+          'teamnaam',
+          'omschrijving',
+        ]);
       }
 
-      _teamNameCacheByPath[teamPath] = (name == null || name.trim().isEmpty) ? teamPath : name;
+      _teamNameCacheByPath[teamPath] = (name == null || name.trim().isEmpty)
+          ? teamPath
+          : name;
     } catch (_) {
       _teamNameCacheByPath[teamPath] = teamPath;
     }
@@ -1364,4 +1841,3 @@ class NevoboApi {
     return null;
   }
 }
-

@@ -1,3 +1,7 @@
+import 'dart:async';
+import '../../data/local_data_cache.dart';
+import '../../utils/dutch_weekday.dart';
+import 'attendance_sync.dart';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show debugPrint, listEquals;
@@ -5,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:minerva_app/ui/components/glass_card.dart';
+import 'package:minerva_app/ui/components/app_filter_chip.dart';
 
 import 'package:minerva_app/ui/app_colors.dart';
 import 'package:minerva_app/ui/app_user_context.dart';
@@ -12,21 +17,53 @@ import 'package:minerva_app/ui/components/top_message.dart';
 import 'package:minerva_app/ui/display_name_overrides.dart'
     show applyDisplayNameOverrides, unknownUserName;
 import 'package:minerva_app/ui/trainingen_wedstrijden/match_key.dart';
+import 'package:minerva_app/ui/trainingen_wedstrijden/attendance_overview.dart';
 import 'package:minerva_app/ui/trainingen_wedstrijden/match_task_roles.dart';
+import 'package:minerva_app/ui/trainingen_wedstrijden/match_info_row.dart';
+import 'package:minerva_app/ui/trainingen_wedstrijden/minerva_match_summary.dart';
 import 'package:minerva_app/ui/trainingen_wedstrijden/match_travel.dart';
 import 'package:minerva_app/ui/trainingen_wedstrijden/nevobo_api.dart';
 import 'package:minerva_app/ui/trainingen_wedstrijden/team_member_tag_display.dart';
+import 'package:minerva_app/ui/trainingen_wedstrijden/visible_team_members.dart';
+import 'schedule_visibility.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+bool isMinervaHomeMatchSummary(String summary, String teamCode) {
+  final parts = summary.split(
+    RegExp(r'\s+(?:-|–|—|tegen)\s+', caseSensitive: false),
+  );
+  if (parts.length < 2) return false;
+
+  final home = parts.first.trim();
+  final away = parts.sublist(1).join(' - ').trim();
+  final homeIsMinerva = home.toLowerCase().contains('minerva');
+  final awayIsMinerva = away.toLowerCase().contains('minerva');
+  if (homeIsMinerva && !awayIsMinerva) return true;
+  if (!homeIsMinerva) return false;
+
+  final extracted = NevoboApi.extractCodeFromTeamName(home);
+  if (extracted == null || extracted.isEmpty) return false;
+  String normalize(String value) {
+    final code = value.trim().toUpperCase().replaceAll(' ', '');
+    return code.startsWith('XR') ? 'MR${code.substring(2)}' : code;
+  }
+
+  return normalize(extracted) == normalize(teamCode);
+}
 
 class NevoboWedstrijdenTab extends StatefulWidget {
   final List<String> teamCodes; // e.g. ["HS1","DS1"]
   /// team_code (uppercase) -> team_id, voor "niet gereageerd" overzicht
   final Map<String, int> teamIdByCode;
+  final String? focusedMatchKey;
+  final bool nextOnly;
 
   const NevoboWedstrijdenTab({
     super.key,
     required this.teamCodes,
     this.teamIdByCode = const {},
+    this.focusedMatchKey,
+    this.nextOnly = false,
   });
 
   @override
@@ -36,6 +73,7 @@ class NevoboWedstrijdenTab extends StatefulWidget {
 class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
   final SupabaseClient _client = Supabase.instance.client;
 
+  bool _checkingFixtures = true;
   bool _loading = true;
   String? _error;
   List<NevoboTeam> _teams = const [];
@@ -58,8 +96,16 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
       {}; // match_key -> true if cancelled
   final Map<String, String?> _cancelReasonByMatchKey = {};
   final Set<String> _expandedMatchKeys = {};
-  String? _myDisplayName;
-  Map<String, String> _memberTagsByTeamAndProfile = const {};
+  final Set<String> _savingAvailabilityMatchKeys = {};
+  final _sync = AttendanceSync();
+
+  @override
+  void dispose() {
+    _sync.dispose();
+    super.dispose();
+  }
+
+  Map<int, Set<String>> _trainerNamesByTeamId = const {};
 
   final Map<String, List<NevoboStandingEntry>> _leaderboardByTeam = {};
   final Map<String, String> _errorByTeam = {};
@@ -84,6 +130,9 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
         .where((c) => c.isNotEmpty)
         .toSet();
     _loadSelectedTeamsFromPrefs();
+    if (widget.focusedMatchKey case final matchKey?) {
+      _expandedMatchKeys.add(matchKey);
+    }
     _loadAll();
   }
 
@@ -148,26 +197,6 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     _saveSelectedTeamsToPrefs();
   }
 
-  bool _segmentMatchesTeamCode(String segment, String teamCode) {
-    final s = segment.trim();
-    if (s.isEmpty || !s.toLowerCase().contains('minerva')) return false;
-    final extracted = NevoboApi.extractCodeFromTeamName(s);
-    if (extracted == null || extracted.isEmpty) return false;
-    final a = extracted.trim().toUpperCase();
-    final b = teamCode.trim().toUpperCase();
-    if (a.startsWith('XR') &&
-        b.startsWith('MR') &&
-        a.substring(2) == b.substring(2)) {
-      return true;
-    }
-    if (b.startsWith('XR') &&
-        a.startsWith('MR') &&
-        b.substring(2) == a.substring(2)) {
-      return true;
-    }
-    return a == b;
-  }
-
   /// Displaylabel voor team (inclusief "(kindnaam)" bij gekoppeld kind).
   String _teamDisplayLabelForCode(String teamCode) {
     try {
@@ -191,101 +220,7 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     TextStyle? style,
     String? teamCode,
   }) {
-    final base =
-        style ??
-        const TextStyle(
-          color: AppColors.onBackground,
-          fontWeight: FontWeight.w800,
-        );
-    const sep = ' - ';
-    final parts = summary.split(sep);
-    if (parts.isEmpty) return Text(summary, style: base);
-
-    final minervaSegmentCount = parts
-        .where((p) => p.toLowerCase().contains('minerva'))
-        .length;
-    final isInternalMinervaMatch = minervaSegmentCount >= 2;
-
-    if (teamCode != null && teamCode.trim().isNotEmpty) {
-      final spans = <InlineSpan>[];
-      var anyExactMatch = false;
-      for (var i = 0; i < parts.length; i++) {
-        if (i > 0) spans.add(TextSpan(text: sep, style: base));
-        final segment = parts[i].trim();
-        final highlight =
-            _segmentMatchesTeamCode(segment, teamCode) ||
-            (isInternalMinervaMatch &&
-                segment.toLowerCase().contains('minerva'));
-        if (highlight) anyExactMatch = true;
-        spans.add(
-          TextSpan(
-            text: parts[i],
-            style: highlight
-                ? base.copyWith(
-                    color: AppColors.primary,
-                    fontWeight: FontWeight.w900,
-                  )
-                : base,
-          ),
-        );
-      }
-      // Fallback: als exacte teamcode niet matcht, highlight alsnog eerste "Minerva"-segment.
-      if (!anyExactMatch) {
-        spans.clear();
-        var highlighted = false;
-        for (var i = 0; i < parts.length; i++) {
-          if (i > 0) spans.add(TextSpan(text: sep, style: base));
-          final raw = parts[i];
-          final isMinervaSegment =
-              !highlighted && raw.toLowerCase().contains('minerva');
-          if (isMinervaSegment) highlighted = true;
-          spans.add(
-            TextSpan(
-              text: raw,
-              style: isMinervaSegment
-                  ? base.copyWith(
-                      color: AppColors.primary,
-                      fontWeight: FontWeight.w900,
-                    )
-                  : base,
-            ),
-          );
-        }
-      }
-      return RichText(
-        text: TextSpan(style: base, children: spans),
-        overflow: TextOverflow.ellipsis,
-        maxLines: 2,
-      );
-    }
-
-    final lower = summary.toLowerCase();
-    final idx = lower.indexOf('minerva');
-    if (idx < 0) return Text(summary, style: base);
-    final endIdx = summary.indexOf(sep, idx) >= 0
-        ? summary.indexOf(sep, idx)
-        : summary.length;
-    final before = summary.substring(0, idx);
-    final mid = summary.substring(idx, endIdx);
-    final after = summary.substring(endIdx);
-    return RichText(
-      text: TextSpan(
-        style: base,
-        children: [
-          if (before.isNotEmpty) TextSpan(text: before),
-          TextSpan(
-            text: mid,
-            style: base.copyWith(
-              color: AppColors.primary,
-              fontWeight: FontWeight.w900,
-            ),
-          ),
-          if (after.isNotEmpty) TextSpan(text: after),
-        ],
-      ),
-      overflow: TextOverflow.ellipsis,
-      maxLines: 2,
-    );
+    return MinervaMatchSummary(summary, style: style);
   }
 
   String _matchKey({required String teamCode, required DateTime start}) {
@@ -658,12 +593,14 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
 
   Future<void> _loadAvailabilityForMatches(
     List<_MatchRef> matches,
-    int loadGeneration,
-  ) async {
+    int loadGeneration, {
+    bool background = false,
+  }) async {
     final user = _client.auth.currentUser;
     if (user == null) return;
     if (matches.isEmpty) return;
 
+    final revision = _sync.revision;
     final ctx = AppUserContext.of(context);
     final targetProfileId = ctx.attendanceProfileId;
 
@@ -681,6 +618,7 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     // load by team_code and key prefix, then map onto the displayed matches.
     const select = 'match_key, profile_id, status, team_code, starts_at';
     final collected = <String, Map<String, dynamic>>{};
+    var primaryReadSucceeded = false;
     void addRows(dynamic res) {
       for (final r in (res as List<dynamic>).cast<Map<String, dynamic>>()) {
         final id = '${r['match_key']}|${r['profile_id']}';
@@ -688,44 +626,71 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
       }
     }
 
-    try {
-      addRows(
-        await _client
-            .from('match_availability')
-            .select(select)
-            .inFilter('match_key', keys),
-      );
-    } catch (_) {
-      // Table missing or RLS; leave empty unless the broader queries succeed.
+    final teamIdByMatchKey = <String, int>{};
+    final activeTeams = <String, int>{};
+    final now = DateTime.now();
+    for (final match in matches) {
+      final teamId = widget.teamIdByCode[match.teamCode.trim().toUpperCase()];
+      if (teamId == null) continue;
+      teamIdByMatchKey[match.matchKey] = teamId;
+      if (isMatchStillVisible(match.start, now: now)) {
+        activeTeams[match.matchKey] = teamId;
+      }
     }
-
-    final teamAliases = <String>{};
-    for (final m in matches) {
-      teamAliases.addAll(nevoboTeamCodeAliases(m.teamCode));
-    }
-    if (teamAliases.isNotEmpty) {
+    Future<void> readExact() async {
       try {
         addRows(
           await _client
               .from('match_availability')
               .select(select)
-              .inFilter('team_code', teamAliases.toList()),
+              .inFilter('match_key', keys),
         );
-      } catch (_) {}
-      await Future.wait(
-        teamAliases.map((code) async {
-          try {
-            addRows(
-              await _client
-                  .from('match_availability')
-                  .select(select)
-                  .like('match_key', 'nevobo_match:$code:%'),
-            );
-          } catch (_) {}
-        }),
-      );
+        primaryReadSucceeded = true;
+      } catch (_) {
+        // Legacy keys can still be resolved by team and start time.
+      }
     }
 
+    Future<void> readAliases() async {
+      final codes = matches
+          .expand((m) => nevoboTeamCodeAliases(m.teamCode))
+          .where((code) => RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(code))
+          .toSet();
+      if (codes.isEmpty) return;
+      final filter = [
+        'team_code.in.(${codes.join(',')})',
+        for (final code in codes) 'match_key.like.nevobo_match:$code:*',
+      ].join(',');
+      try {
+        const size = 1000;
+        for (var offset = 0; ; offset += size) {
+          final page = await _client
+              .from('match_availability')
+              .select(select)
+              .or(filter)
+              .order('match_key')
+              .order('profile_id')
+              .range(offset, offset + size - 1);
+          addRows(page);
+          if (page.length < size) break;
+        }
+      } catch (_) {
+        // Exact keys remain usable when the broader request fails.
+      }
+    }
+
+    final (_, visibleMembers, memberTags) = await (
+      Future.wait([readExact(), readAliases()]),
+      loadVisibleTeamMembers(client: _client, teamIds: teamIdByMatchKey.values),
+      loadVisibleTeamMemberTags(
+        client: _client,
+        teamIds: teamIdByMatchKey.values,
+      ),
+    ).wait;
+    if (background && !primaryReadSucceeded) {
+      throw StateError('Match availability unavailable');
+    }
+    if (!_isCurrentLoad(loadGeneration) || !_sync.accepts(revision)) return;
     final rows = <Map<String, dynamic>>[];
     for (final r in collected.values) {
       final localKey = resolveLocalMatchKey(
@@ -734,7 +699,13 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
         teamCode: r['team_code']?.toString(),
         startsAt: r['starts_at'],
       );
-      if (localKey == null) continue;
+      if (localKey == null ||
+          !visibleMembers.includesResponse(
+            activeTeams[localKey],
+            r['profile_id'],
+          )) {
+        continue;
+      }
       rows.add({...r, 'match_key': localKey});
     }
 
@@ -745,16 +716,10 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     }
     // Altijd naam van huidig profiel (zelf of kind) laden, ook als die nog nergens is aangemeld.
     if (targetProfileId.isNotEmpty) profileIds.add(targetProfileId);
-    final namesById = await _loadProfileDisplayNames(profileIds);
-    final teamIdByMatchKey = <String, int>{};
-    for (final match in matches) {
-      final teamId = widget.teamIdByCode[match.teamCode.trim().toUpperCase()];
-      if (teamId != null) teamIdByMatchKey[match.matchKey] = teamId;
-    }
-    final memberTags = await loadVisibleTeamMemberTags(
-      client: _client,
-      teamIds: teamIdByMatchKey.values,
+    profileIds.addAll(
+      visibleMembers.profileIdsByTeamId.values.expand((ids) => ids),
     );
+    final namesById = await _loadProfileDisplayNames(profileIds);
 
     final myStatus = <String, String>{};
     final playingByKey = <String, List<String>>{};
@@ -818,39 +783,26 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     }
 
     final nietGereageerdByKey = <String, List<String>>{};
+    final trainerNamesByTeamId = <int, Set<String>>{};
     if (widget.teamIdByCode.isNotEmpty) {
-      final teamIds = <int>{};
-      final matchKeyToTeamId = <String, int>{};
-      for (final m in matches) {
-        final tid = widget.teamIdByCode[m.teamCode.trim().toUpperCase()];
-        if (tid != null) {
-          teamIds.add(tid);
-          matchKeyToTeamId[m.matchKey] = tid;
-        }
-      }
-      final teamMemberIdsByTid = await _loadVisibleTeamMemberIds(
-        teamIds.toList(),
-      );
+      final teamMemberIdsByTid = visibleMembers.profileIdsByTeamId;
 
-      var allNamesById = Map<String, String>.from(namesById);
-      final idsToLoad = <String>{};
-      for (final m in matches) {
-        final key = m.matchKey;
-        final tid = matchKeyToTeamId[key];
-        if (tid == null) continue;
-        final members = teamMemberIdsByTid[tid] ?? [];
-        final responded = respondedByKey[key] ?? {};
-        for (final pid in members) {
-          if (!responded.contains(pid)) idsToLoad.add(pid);
-        }
-      }
-      if (idsToLoad.isNotEmpty) {
-        final extra = await _loadProfileDisplayNames(idsToLoad);
-        allNamesById = {...allNamesById, ...extra};
+      final allNamesById = namesById;
+      for (final entry in visibleMembers.trainerProfileIdsByTeamId.entries) {
+        trainerNamesByTeamId[entry.key] = entry.value
+            .map(
+              (profileId) => displayNameWithTeamMemberTag(
+                displayName: allNamesById[profileId] ?? unknownUserName,
+                profileId: profileId,
+                teamId: entry.key,
+                tagsByTeamAndProfile: memberTags,
+              ),
+            )
+            .toSet();
       }
       for (final m in matches) {
         final key = m.matchKey;
-        final tid = matchKeyToTeamId[key];
+        final tid = teamIdByMatchKey[key];
         if (tid == null) continue;
         final members = teamMemberIdsByTid[tid] ?? [];
         final responded = respondedByKey[key] ?? {};
@@ -871,11 +823,9 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
       }
     }
 
-    if (!_isCurrentLoad(loadGeneration)) return;
-    final myName = namesById[targetProfileId] ?? unknownUserName;
+    if (!_isCurrentLoad(loadGeneration) || !_sync.accepts(revision)) return;
     setState(() {
-      _myDisplayName = myName;
-      _memberTagsByTeamAndProfile = memberTags;
+      _trainerNamesByTeamId = trainerNamesByTeamId;
       _myStatusByMatchKey
         ..clear()
         ..addAll(myStatus);
@@ -897,46 +847,6 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     });
   }
 
-  Future<Map<int, List<String>>> _loadVisibleTeamMemberIds(
-    List<int> teamIds,
-  ) async {
-    if (teamIds.isEmpty) return {};
-    final byTeamId = <int, List<String>>{};
-
-    try {
-      final res = await _client.rpc(
-        'get_visible_team_member_profile_ids',
-        params: {'p_team_ids': teamIds},
-      );
-      final rows = (res as List<dynamic>).cast<Map<String, dynamic>>();
-      for (final row in rows) {
-        final tid = (row['team_id'] as num?)?.toInt();
-        final pid = row['profile_id']?.toString() ?? '';
-        if (tid == null || pid.isEmpty) continue;
-        byTeamId.putIfAbsent(tid, () => []).add(pid);
-      }
-      return byTeamId;
-    } catch (_) {
-      // RPC may not be deployed yet. Fall back to direct select for managers/admins.
-    }
-
-    try {
-      final tmRes = await _client
-          .from('team_members')
-          .select('team_id, profile_id')
-          .inFilter('team_id', teamIds);
-      final tmRows = (tmRes as List<dynamic>).cast<Map<String, dynamic>>();
-      for (final row in tmRows) {
-        final tid = (row['team_id'] as num?)?.toInt();
-        final pid = row['profile_id']?.toString() ?? '';
-        if (tid == null || pid.isEmpty) continue;
-        byTeamId.putIfAbsent(tid, () => []).add(pid);
-      }
-    } catch (_) {}
-
-    return byTeamId;
-  }
-
   Future<void> _loadRefereesForMatches(
     List<_MatchRef> matches,
     int loadGeneration,
@@ -947,7 +857,7 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     final targetProfileId = AppUserContext.of(context).attendanceProfileId;
 
     try {
-      final linksRes = await _selectMatchTaskLinksForKeys(keys);
+      final linksRes = await _selectMatchTaskLinksForMatches(matches);
       final linkRows = (linksRes as List<dynamic>).cast<Map<String, dynamic>>();
 
       final refereeTaskIdByKey = <String, int>{};
@@ -955,8 +865,19 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
       final tweedeScheidsrechterTaskIdByKey = <String, int>{};
       final taskIds = <int>{};
       for (final row in linkRows) {
-        final key = (row['match_key'] ?? '').toString();
-        if (key.isEmpty) continue;
+        final key = resolveLocalMatchKey(
+          matches: matches.map(
+            (m) => MatchKeyTarget(
+              matchKey: m.matchKey,
+              teamCode: m.teamCode,
+              start: m.start,
+            ),
+          ),
+          rowKey: (row['match_key'] ?? '').toString(),
+          teamCode: row['team_code']?.toString(),
+          startsAt: row['starts_at'],
+        );
+        if (key == null) continue;
         final fluitenTaskId = taskIdFromLinkRow(row, kMatchTaskRoleFluiten);
         final tellenTaskId = taskIdFromLinkRow(row, kMatchTaskRoleTellen);
         final tweedeTaskId = taskIdFromLinkRow(
@@ -1056,18 +977,27 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     }
   }
 
-  Future<Object> _selectMatchTaskLinksForKeys(List<String> keys) async {
+  Future<Object> _selectMatchTaskLinksForMatches(
+    List<_MatchRef> matches,
+  ) async {
+    final starts = matches.map((m) => m.start.toUtc()).toList()..sort();
+    final from = starts.first.subtract(const Duration(minutes: 5));
+    final through = starts.last.add(const Duration(minutes: 5));
     try {
       return await _client
           .from('nevobo_home_matches')
           .select(kNevoboHomeMatchesTaskKeySelectColumns)
-          .inFilter('match_key', keys);
+          .gte('starts_at', from.toIso8601String())
+          .lte('starts_at', through.toIso8601String())
+          .limit(2000);
     } catch (e) {
       if (!isMissingTweedeScheidsrechterColumn(e)) rethrow;
       return await _client
           .from('nevobo_home_matches')
           .select(kNevoboHomeMatchesTaskKeySelectColumnsLegacy)
-          .inFilter('match_key', keys);
+          .gte('starts_at', from.toIso8601String())
+          .lte('starts_at', through.toIso8601String())
+          .limit(2000);
     }
   }
 
@@ -1106,90 +1036,66 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
           'match_key, team_code, starts_at, is_cancelled, reason';
       final rowsByKey = <String, Map<String, dynamic>>{};
 
-      Future<void> runSelect(
-        String select,
-        Future<dynamic> Function() query,
+      Future<List<Map<String, dynamic>>> readRows(
+        Future<List<Map<String, dynamic>>> query,
       ) async {
         try {
-          final res = await query();
-          for (final r in (res as List<dynamic>).cast<Map<String, dynamic>>()) {
-            final k = (r['match_key'] ?? '').toString();
-            if (k.isNotEmpty) rowsByKey[k] = r;
-          }
+          return await query;
         } catch (e) {
-          debugPrint(
-            'NevoboWedstrijden: cancellations query failed ($select): $e',
-          );
+          debugPrint('NevoboWedstrijden: cancellations query failed: $e');
+          return [];
         }
       }
 
-      await runSelect(
-        selectWithSummary,
-        () => _client
-            .from('match_cancellations')
-            .select(selectWithSummary)
-            .inFilter('match_key', keys),
-      );
-
-      if (teamCodes.isNotEmpty) {
-        await runSelect(
-          selectWithSummary,
-          () => _client
-              .from('match_cancellations')
-              .select(selectWithSummary)
-              .inFilter('team_code', teamCodes)
-              .eq('is_cancelled', true),
+      // Merge in request order, independent of which response arrives first.
+      final results = [
+        ...await Future.wait([
+          readRows(
+            _client
+                .from('match_cancellations')
+                .select(selectWithSummary)
+                .inFilter('match_key', keys),
+          ),
+          if (teamCodes.isNotEmpty)
+            readRows(
+              _client
+                  .from('match_cancellations')
+                  .select(selectWithSummary)
+                  .inFilter('team_code', teamCodes)
+                  .eq('is_cancelled', true),
+            ),
+          if (minStart != null && maxStart != null)
+            readRows(
+              _client
+                  .from('match_cancellations')
+                  .select(selectWithSummary)
+                  .gte(
+                    'starts_at',
+                    minStart
+                        .subtract(const Duration(days: 1))
+                        .toIso8601String(),
+                  )
+                  .lte(
+                    'starts_at',
+                    maxStart.add(const Duration(days: 1)).toIso8601String(),
+                  ),
+            ),
+        ]),
+      ];
+      if (results.every((rows) => rows.isEmpty) && teamCodes.isNotEmpty) {
+        results.add(
+          await readRows(
+            _client
+                .from('match_cancellations')
+                .select(selectWithoutSummary)
+                .inFilter('team_code', teamCodes)
+                .eq('is_cancelled', true),
+          ),
         );
       }
-
-      if (teamCodes.isNotEmpty && minStart != null && maxStart != null) {
-        final tightStart = minStart
-            .subtract(const Duration(minutes: 2))
-            .toUtc()
-            .toIso8601String();
-        final tightEnd = maxStart
-            .add(const Duration(minutes: 2))
-            .toUtc()
-            .toIso8601String();
-        await runSelect(
-          selectWithSummary,
-          () => _client
-              .from('match_cancellations')
-              .select(selectWithSummary)
-              .inFilter('team_code', teamCodes)
-              .gte('starts_at', tightStart)
-              .lte('starts_at', tightEnd),
-        );
-      }
-
-      if (minStart != null && maxStart != null) {
-        final wideStart = minStart
-            .subtract(const Duration(days: 1))
-            .toUtc()
-            .toIso8601String();
-        final wideEnd = maxStart
-            .add(const Duration(days: 1))
-            .toUtc()
-            .toIso8601String();
-        await runSelect(
-          selectWithSummary,
-          () => _client
-              .from('match_cancellations')
-              .select(selectWithSummary)
-              .gte('starts_at', wideStart)
-              .lte('starts_at', wideEnd),
-        );
-      }
-
-      if (rowsByKey.isEmpty && teamCodes.isNotEmpty) {
-        await runSelect(
-          selectWithoutSummary,
-          () => _client
-              .from('match_cancellations')
-              .select(selectWithoutSummary)
-              .inFilter('team_code', teamCodes)
-              .eq('is_cancelled', true),
-        );
+      for (final row in results.expand((rows) => rows)) {
+        final key = (row['match_key'] ?? '').toString();
+        if (key.isNotEmpty) rowsByKey[key] = row;
       }
 
       final rows = rowsByKey.values.toList();
@@ -1216,67 +1122,6 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     } catch (e) {
       debugPrint('NevoboWedstrijden: cancellations load failed: $e');
     }
-  }
-
-  void _applyOptimisticMatchUpdate(String key, String? status) {
-    final ctx = AppUserContext.of(context);
-    int? teamId;
-    for (final match in _upcomingMatchRefs) {
-      if (match.matchKey != key) continue;
-      teamId = widget.teamIdByCode[match.teamCode.trim().toUpperCase()];
-      break;
-    }
-    final me = displayNameWithTeamMemberTag(
-      displayName: _myDisplayName ?? 'Ik',
-      profileId: ctx.attendanceProfileId,
-      teamId: teamId,
-      tagsByTeamAndProfile: _memberTagsByTeamAndProfile,
-    );
-    final playing = List<String>.from(_playingNamesByMatchKey[key] ?? []);
-    final coaches = List<String>.from(_coachNamesByMatchKey[key] ?? []);
-    final notPlaying = List<String>.from(_notPlayingNamesByMatchKey[key] ?? []);
-    final afgemeld = List<String>.from(_afgemeldNamesByMatchKey[key] ?? []);
-    playing.remove(me);
-    coaches.remove(me);
-    notPlaying.remove(me);
-    afgemeld.remove(me);
-    if (status == 'playing') {
-      playing.add(me);
-      playing.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-    } else if (status == 'coach') {
-      coaches.add(me);
-      coaches.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-    } else if (status == 'not_playing') {
-      notPlaying.add(me);
-      notPlaying.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-    } else if (status == 'afgemeld') {
-      afgemeld.add(me);
-      afgemeld.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-    }
-    if (status == 'afgemeld') {
-      _myStatusByMatchKey[key] = 'afgemeld';
-      final ng = List<String>.from(_nietGereageerdByMatchKey[key] ?? []);
-      ng.remove(me);
-      _nietGereageerdByMatchKey[key] = ng;
-    } else if (status == null) {
-      _myStatusByMatchKey.remove(key);
-      final ng = List<String>.from(_nietGereageerdByMatchKey[key] ?? []);
-      if (!ng.contains(me)) {
-        ng.add(me);
-        ng.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-      }
-      _nietGereageerdByMatchKey[key] = ng;
-    } else {
-      _myStatusByMatchKey[key] = status;
-      // Wie reageert (incl. afgemeld) verdwijnt uit "niet gereageerd"
-      final ng = List<String>.from(_nietGereageerdByMatchKey[key] ?? []);
-      ng.remove(me);
-      _nietGereageerdByMatchKey[key] = ng;
-    }
-    _playingNamesByMatchKey[key] = playing;
-    _coachNamesByMatchKey[key] = coaches;
-    _notPlayingNamesByMatchKey[key] = notPlaying;
-    _afgemeldNamesByMatchKey[key] = afgemeld;
   }
 
   /// Bepaal of gebruiker als trainer/coach wordt aangemeld voor dit team (anders speler).
@@ -1317,20 +1162,17 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     final targetProfileId = ctx.attendanceProfileId;
     final key = match.matchKey;
 
-    final prevStatus = _myStatusByMatchKey[key];
-    final prevPlaying = List<String>.from(_playingNamesByMatchKey[key] ?? []);
-    final prevCoaches = List<String>.from(_coachNamesByMatchKey[key] ?? []);
-    final prevNotPlaying = List<String>.from(
-      _notPlayingNamesByMatchKey[key] ?? [],
-    );
-    final prevAfgemeld = List<String>.from(_afgemeldNamesByMatchKey[key] ?? []);
-    final prevNietGereageerd = List<String>.from(
-      _nietGereageerdByMatchKey[key] ?? [],
-    );
-
-    _applyOptimisticMatchUpdate(key, status);
-    if (!mounted) return;
-    setState(() {});
+    if (_savingAvailabilityMatchKeys.contains(key)) return;
+    _sync.begin();
+    final previousStatus = _myStatusByMatchKey[key];
+    setState(() {
+      _savingAvailabilityMatchKeys.add(key);
+      if (status == null) {
+        _myStatusByMatchKey.remove(key);
+      } else {
+        _myStatusByMatchKey[key] = status;
+      }
+    });
 
     try {
       if (status != null) {
@@ -1352,20 +1194,91 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
             .eq('profile_id', targetProfileId);
       }
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        if (prevStatus == null) {
-          _myStatusByMatchKey.remove(key);
-        } else {
-          _myStatusByMatchKey[key] = prevStatus;
+      if (mounted) {
+        setState(() {
+          if (previousStatus == null) {
+            _myStatusByMatchKey.remove(key);
+          } else {
+            _myStatusByMatchKey[key] = previousStatus;
+          }
+        });
+        showTopMessage(context, 'Kon status niet opslaan: $e', isError: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _savingAvailabilityMatchKeys.remove(key));
+        _sync.finish(
+          () => _loadAvailabilityForMatches(
+            _upcomingMatchRefs,
+            _loadGeneration,
+            background: true,
+          ),
+          () {
+            if (!mounted) return;
+            showTopMessage(
+              context,
+              'Aanwezigheid controleren lukt niet. Trek omlaag om te vernieuwen.',
+              isError: true,
+            );
+          },
+        );
+      }
+    }
+  }
+
+  List<_MatchRef> _fixtures(List<NevoboTeam> teams, DateTime now) {
+    final matchRefs = <_MatchRef>[];
+    for (final team in teams) {
+      final matches = _matchesByTeam[team.code] ?? const [];
+      for (final m in matches) {
+        final start = m.start;
+        if (start == null) continue;
+        if (start.isBefore(now.subtract(const Duration(hours: 2)))) continue;
+        matchRefs.add(
+          _MatchRef(
+            matchKey: _matchKey(teamCode: team.code, start: start),
+            teamCode: team.code,
+            start: start,
+            summary: m.summary,
+            location: (m.location ?? '').trim(),
+          ),
+        );
+      }
+    }
+    return matchRefs;
+  }
+
+  Future<void> _refreshStanding(NevoboTeam team, int loadGeneration) async {
+    if (widget.focusedMatchKey != null || widget.nextOnly) return;
+    try {
+      final standings = await NevoboApi.fetchStandingsForTeam(team: team);
+      if (!_isCurrentLoad(loadGeneration)) return;
+      setState(() => _leaderboardByTeam[team.code] = standings);
+      // Sync teamnaam uit API naar Supabase (geen team_id in deze tab).
+      for (final s in standings) {
+        if (s.teamName.trim().toLowerCase().contains('minerva')) {
+          final extracted = NevoboApi.extractCodeFromTeamName(s.teamName);
+          if (extracted != null &&
+              (extracted == team.code ||
+                  (extracted.startsWith('XR') &&
+                      team.code.startsWith('MR') &&
+                      extracted.substring(2) == team.code.substring(2)) ||
+                  (extracted.startsWith('MR') &&
+                      team.code.startsWith('XR') &&
+                      extracted.substring(2) == team.code.substring(2)))) {
+            NevoboApi.syncTeamNameFromNevobo(
+              client: _client,
+              teamId: null,
+              nevoboCode: team.code,
+              teamName: s.teamName,
+            );
+            break;
+          }
         }
-        _playingNamesByMatchKey[key] = prevPlaying;
-        _coachNamesByMatchKey[key] = prevCoaches;
-        _notPlayingNamesByMatchKey[key] = prevNotPlaying;
-        _afgemeldNamesByMatchKey[key] = prevAfgemeld;
-        _nietGereageerdByMatchKey[key] = prevNietGereageerd;
-      });
-      showTopMessage(context, 'Kon status niet opslaan: $e', isError: true);
+      }
+    } catch (e) {
+      if (!_isCurrentLoad(loadGeneration)) return;
+      setState(() => _errorByTeam[team.code] = e.toString());
     }
   }
 
@@ -1374,6 +1287,7 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     final loadGeneration = ++_loadGeneration;
     setState(() {
       _loading = true;
+      _checkingFixtures = true;
       _error = null;
       _leaderboardByTeam.clear();
       _errorByTeam.clear();
@@ -1397,84 +1311,72 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
 
       setState(() {
         _teams = teams;
-        _loading = false;
+        _loading = widget.nextOnly;
       });
 
-      // Fetch matches + standings in parallel (best effort per team)
-      await Future.wait(
-        teams.map((team) async {
-          try {
-            final matches = await NevoboApi.fetchMatchesForTeam(team: team);
-            if (!_isCurrentLoad(loadGeneration)) return;
-            setState(() => _matchesByTeam[team.code] = matches);
-          } catch (e) {
-            if (!_isCurrentLoad(loadGeneration)) return;
-            setState(() => _matchErrorByTeam[team.code] = e.toString());
-          }
-
-          try {
-            final standings = await NevoboApi.fetchStandingsForTeam(team: team);
-            if (!_isCurrentLoad(loadGeneration)) return;
-            setState(() => _leaderboardByTeam[team.code] = standings);
-            // Sync teamnaam uit API naar Supabase (geen team_id in deze tab).
-            for (final s in standings) {
-              if (s.teamName.trim().toLowerCase().contains('minerva')) {
-                final extracted = NevoboApi.extractCodeFromTeamName(s.teamName);
-                if (extracted != null &&
-                    (extracted == team.code ||
-                        (extracted.startsWith('XR') &&
-                            team.code.startsWith('MR') &&
-                            extracted.substring(2) == team.code.substring(2)) ||
-                        (extracted.startsWith('MR') &&
-                            team.code.startsWith('XR') &&
-                            extracted.substring(2) ==
-                                team.code.substring(2)))) {
-                  NevoboApi.syncTeamNameFromNevobo(
-                    client: _client,
-                    teamId: null,
-                    nevoboCode: team.code,
-                    teamName: s.teamName,
-                  );
-                  break;
-                }
-              }
-            }
-          } catch (e) {
-            if (!_isCurrentLoad(loadGeneration)) return;
-            setState(() => _errorByTeam[team.code] = e.toString());
-          }
-        }),
-      );
-
-      if (!_isCurrentLoad(loadGeneration)) return;
-
-      // Load availability for upcoming matches
       final now = DateTime.now();
-      final matchRefs = <_MatchRef>[];
-      for (final team in teams) {
-        final matches = _matchesByTeam[team.code] ?? const [];
-        for (final m in matches) {
-          final start = m.start;
-          if (start == null) continue;
-          if (start.isBefore(now.subtract(const Duration(hours: 2)))) continue;
-          matchRefs.add(
-            _MatchRef(
-              matchKey: _matchKey(teamCode: team.code, start: start),
-              teamCode: team.code,
-              start: start,
-              summary: m.summary,
-              location: (m.location ?? '').trim(),
-            ),
-          );
-        }
+      if (!widget.nextOnly) {
+        await Future.wait(
+          teams.map((team) async {
+            final saved = await NevoboApi.cachedFixtures(team);
+            if (_isCurrentLoad(loadGeneration) && saved.isNotEmpty) {
+              _matchesByTeam[team.code] = saved;
+            }
+          }),
+        );
+        if (!_isCurrentLoad(loadGeneration)) return;
+        setState(() => _upcomingMatchRefs = _fixtures(teams, now));
       }
-      if (_isCurrentLoad(loadGeneration)) {
+
+      await loadInBatches(teams, (team) async {
+        if (!_isCurrentLoad(loadGeneration)) return;
+        try {
+          final matches = await NevoboApi.fetchMatchesForTeam(team: team);
+          if (!_isCurrentLoad(loadGeneration)) return;
+          _matchesByTeam[team.code] = matches;
+          if (!widget.nextOnly) {
+            setState(() => _upcomingMatchRefs = _fixtures(teams, now));
+          }
+        } catch (e) {
+          if (!_isCurrentLoad(loadGeneration)) return;
+          _matchErrorByTeam[team.code] = e.toString();
+        }
+      });
+      if (!_isCurrentLoad(loadGeneration)) return;
+      final matchRefs = _fixtures(teams, now);
+      if (!widget.nextOnly) {
         setState(() => _upcomingMatchRefs = matchRefs);
       }
-      // Nevobo-wedstrijden blijven de bron; lokale annuleringen overlayen daarna.
-      await _loadCancellationsForMatches(matchRefs, loadGeneration);
-      await _loadAvailabilityForMatches(matchRefs, loadGeneration);
-      await _loadRefereesForMatches(matchRefs, loadGeneration);
+      // Only the next-match card must wait for cancellations before selecting a fixture.
+      final cancellations = _loadCancellationsForMatches(
+        matchRefs,
+        loadGeneration,
+      );
+      if (widget.nextOnly) {
+        await cancellations;
+        if (!_isCurrentLoad(loadGeneration)) return;
+        matchRefs.removeWhere(
+          (r) =>
+              _cancelledByMatchKey[r.matchKey] == true || !r.start.isAfter(now),
+        );
+        matchRefs.sort((a, b) => a.start.compareTo(b.start));
+        if (matchRefs.length > 1) matchRefs.removeRange(1, matchRefs.length);
+        _upcomingMatchRefs = matchRefs;
+      }
+
+      await Future.wait([
+        cancellations,
+        _loadAvailabilityForMatches(matchRefs, loadGeneration),
+        _loadRefereesForMatches(matchRefs, loadGeneration),
+      ]);
+      if (!_isCurrentLoad(loadGeneration)) return;
+      setState(() => _checkingFixtures = false);
+      for (final team in teams) {
+        unawaited(_refreshStanding(team, loadGeneration));
+      }
+      if (widget.nextOnly && _isCurrentLoad(loadGeneration)) {
+        setState(() => _loading = false);
+      }
     } catch (e) {
       if (!_isCurrentLoad(loadGeneration)) return;
       setState(() {
@@ -1491,7 +1393,7 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
   String _formatDateTime(DateTime dt) {
     final d = dt.toLocal();
     String two(int v) => v.toString().padLeft(2, '0');
-    return '${two(d.day)}-${two(d.month)}-${d.year} ${two(d.hour)}:${two(d.minute)}';
+    return '${dutchWeekday(d)} ${two(d.day)}-${two(d.month)}-${d.year} ${two(d.hour)}:${two(d.minute)}';
   }
 
   static const List<String> _weekdayNames = [
@@ -1531,6 +1433,19 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     return '${names.take(2).join(', ')} +${names.length - 2}';
   }
 
+  Widget _buildMatchInfoRow({
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color color,
+  }) {
+    return MatchInfoRow(icon: icon, label: label, value: value, color: color);
+  }
+
+  bool _isHomeMatch(_MatchRef match) {
+    return isMinervaHomeMatchSummary(match.summary, match.teamCode);
+  }
+
   Widget _buildSectionHeader(String title) {
     return Padding(
       padding: const EdgeInsets.only(top: 8, bottom: 6),
@@ -1545,41 +1460,14 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     );
   }
 
-  Widget _buildMatchAttendanceCategory(
-    String label,
-    int count,
-    List<String> names,
-    bool expanded,
-    TextStyle labelStyle,
-  ) {
-    if (count == 0) return const SizedBox.shrink();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('$label: $count', style: labelStyle),
-        if (expanded && names.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(left: 12, top: 2),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: names
-                  .map(
-                    (n) =>
-                        Text('- $n', style: labelStyle.copyWith(fontSize: 12)),
-                  )
-                  .toList(),
-            ),
-          ),
-      ],
-    );
-  }
-
   /// Eén wedstrijdrij (tijd, teamlabel, samenvatting, locatie, aanwezigheid). Voor weergave per dag.
   Widget _buildMatchRow(_MatchRef ref, String teamDisplayLabel) {
     final key = ref.matchKey;
     final isCancelled = _cancelledByMatchKey[key] == true;
     final cancelReason = _cancelReasonByMatchKey[key];
     final myStatus = _myStatusByMatchKey[key];
+    final isSavingAvailability =
+        _checkingFixtures || _savingAvailabilityMatchKeys.contains(key);
     final isPresent = myStatus == 'playing' || myStatus == 'coach';
     final isNotPlaying = myStatus == 'not_playing';
     final isAfgemeld = myStatus == 'afgemeld';
@@ -1594,12 +1482,11 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     final tellers = _tellerNamesByMatchKey[key] ?? const [];
     final tweedeScheidsrechters =
         _tweedeScheidsrechterNamesByMatchKey[key] ?? const [];
-    final hasCounts =
-        playing.isNotEmpty ||
-        coaches.isNotEmpty ||
-        notPlaying.isNotEmpty ||
-        afgemeld.isNotEmpty ||
-        nietGereageerd.isNotEmpty;
+    final teamId = widget.teamIdByCode[ref.teamCode.trim().toUpperCase()];
+    final trainerNames = teamId == null
+        ? const <String>{}
+        : (_trainerNamesByTeamId[teamId] ?? const <String>{});
+    final isHomeMatch = _isHomeMatch(ref);
     final expanded = _expandedMatchKeys.contains(key);
     final summaryColor = isCancelled
         ? AppColors.textSecondary
@@ -1607,304 +1494,347 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     final teamLabelColor = isCancelled
         ? AppColors.textSecondary
         : AppColors.primary;
-    final metaStyle = TextStyle(color: AppColors.textSecondary, fontSize: 13);
-    final disabledMetaStyle = metaStyle.copyWith(
-      color: AppColors.textSecondary.withValues(alpha: isCancelled ? 0.85 : 1),
-    );
-
     return Opacity(
       opacity: isCancelled ? 0.72 : 1,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            _formatDateTime(ref.start),
-            style: TextStyle(
-              color: AppColors.textSecondary,
-              fontWeight: FontWeight.w800,
+      child: InkWell(
+        onTap: () => setState(() {
+          if (expanded) {
+            _expandedMatchKeys.remove(key);
+          } else {
+            _expandedMatchKeys.add(key);
+          }
+        }),
+        borderRadius: BorderRadius.circular(AppColors.cardRadius),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              _formatDateTime(ref.start),
+              style: TextStyle(
+                color: AppColors.textSecondary,
+                fontWeight: FontWeight.w800,
+              ),
             ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            teamDisplayLabel,
-            style: TextStyle(
-              color: teamLabelColor,
-              fontWeight: FontWeight.w700,
-              fontSize: 13,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Row(
-            children: [
-              Expanded(
-                child: _buildMatchSummaryText(
-                  NevoboApi.displayTeamName(ref.summary),
-                  style: TextStyle(
-                    color: summaryColor,
-                    fontWeight: FontWeight.w800,
-                    decoration: isCancelled
-                        ? TextDecoration.lineThrough
-                        : TextDecoration.none,
-                  ),
-                  teamCode: ref.teamCode,
+            const SizedBox(height: 2),
+            if (widget.nextOnly)
+              Text(
+                isHomeMatch ? 'Thuis' : 'Uit',
+                style: const TextStyle(
+                  color: AppColors.darkBlue,
+                  fontWeight: FontWeight.w700,
+                ),
+              )
+            else
+              Text(
+                teamDisplayLabel,
+                style: TextStyle(
+                  color: teamLabelColor,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
                 ),
               ),
-              if (isCancelled)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.error.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: AppColors.error.withValues(alpha: 0.35),
-                    ),
-                  ),
-                  child: const Text(
-                    'Geannuleerd',
+            const SizedBox(height: 2),
+            Row(
+              children: [
+                Expanded(
+                  child: _buildMatchSummaryText(
+                    NevoboApi.displayTeamName(ref.summary),
                     style: TextStyle(
-                      color: AppColors.error,
-                      fontWeight: FontWeight.w900,
+                      color: summaryColor,
+                      fontWeight: FontWeight.w800,
+                      decoration: isCancelled
+                          ? TextDecoration.lineThrough
+                          : TextDecoration.none,
                     ),
+                    teamCode: ref.teamCode,
                   ),
                 ),
-            ],
-          ),
-          if (ref.location.isNotEmpty) ...[
-            const SizedBox(height: 2),
-            Text(ref.location, style: disabledMetaStyle),
-            MatchTravelRow(
-              location: ref.location,
-              textDecoration: isCancelled ? TextDecoration.lineThrough : null,
+                if (isCancelled)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.error.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: AppColors.error.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: const Text(
+                      'Geannuleerd',
+                      style: TextStyle(
+                        color: AppColors.error,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                const SizedBox(width: 6),
+                Icon(
+                  expanded ? Icons.expand_less : Icons.expand_more,
+                  color: AppColors.textSecondary,
+                  size: 20,
+                ),
+              ],
             ),
-          ],
-          const SizedBox(height: 4),
-          Text(
-            'Scheidsrechter: ${_formatRoleNames(referees)}',
-            style: disabledMetaStyle,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            '2de scheidsrechter: ${_formatRoleNames(tweedeScheidsrechters)}',
-            style: disabledMetaStyle,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            'Teller: ${_formatRoleNames(tellers)}',
-            style: disabledMetaStyle,
-          ),
-          if (isCancelled &&
-              cancelReason != null &&
-              cancelReason.trim().isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Reden: $cancelReason',
-              style: const TextStyle(color: AppColors.textSecondary),
-            ),
-          ],
-          const SizedBox(height: 8),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              isPresent
-                  ? FilledButton(
-                      onPressed: isCancelled
-                          ? null
-                          : () => _setMyStatus(
-                              match: ref,
-                              status: canResetOwnStatus
-                                  ? null
-                                  : (_isTrainerOrCoachForTeamCode(ref.teamCode)
-                                        ? 'coach'
-                                        : 'playing'),
-                            ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.success,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 12,
-                        ),
-                        minimumSize: const Size(0, 44),
-                        textStyle: const TextStyle(fontSize: 14),
-                      ),
-                      child: const Text('Aanmelden'),
-                    )
-                  : OutlinedButton(
-                      onPressed: isCancelled
-                          ? null
-                          : () => _setMyStatus(
-                              match: ref,
-                              status: _isTrainerOrCoachForTeamCode(ref.teamCode)
-                                  ? 'coach'
-                                  : 'playing',
-                            ),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 12,
-                        ),
-                        minimumSize: const Size(0, 44),
-                        textStyle: const TextStyle(fontSize: 14),
-                      ),
-                      child: const Text('Aanmelden'),
-                    ),
-              const SizedBox(width: 6),
-              isNotPlaying
-                  ? FilledButton(
-                      onPressed: isCancelled
-                          ? null
-                          : () => _setMyStatus(
-                              match: ref,
-                              status: canResetOwnStatus ? null : 'not_playing',
-                            ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.amber.shade600,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 12,
-                        ),
-                        minimumSize: const Size(0, 44),
-                        textStyle: const TextStyle(fontSize: 14),
-                      ),
-                      child: const Text('Niet spelend'),
-                    )
-                  : OutlinedButton(
-                      onPressed: isCancelled
-                          ? null
-                          : () =>
-                                _setMyStatus(match: ref, status: 'not_playing'),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 12,
-                        ),
-                        minimumSize: const Size(0, 44),
-                        textStyle: const TextStyle(fontSize: 14),
-                      ),
-                      child: const Text('Niet spelend'),
-                    ),
-              const SizedBox(width: 6),
-              isAfgemeld
-                  ? FilledButton(
-                      onPressed: isCancelled
-                          ? null
-                          : () {
-                              if (canResetOwnStatus) {
-                                _setMyStatus(match: ref, status: null);
-                              } else {
-                                _confirmAndSetAfwezig(match: ref);
-                              }
-                            },
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.error,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 12,
-                        ),
-                        minimumSize: const Size(0, 44),
-                        textStyle: const TextStyle(fontSize: 14),
-                      ),
-                      child: const Text('Afmelden'),
-                    )
-                  : OutlinedButton(
-                      onPressed: isCancelled
-                          ? null
-                          : () => _confirmAndSetAfwezig(match: ref),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 12,
-                        ),
-                        minimumSize: const Size(0, 44),
-                        textStyle: const TextStyle(fontSize: 14),
-                      ),
-                      child: const Text('Afmelden'),
-                    ),
+            if (ref.location.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _buildMatchInfoRow(
+                icon: Icons.location_on_outlined,
+                label: 'LOCATIE',
+                value: ref.location,
+                color: AppColors.darkBlue,
+              ),
+              MatchTravelRow(
+                location: ref.location,
+                textDecoration: isCancelled ? TextDecoration.lineThrough : null,
+              ),
             ],
-          ),
-          if (hasCounts) ...[
-            const SizedBox(height: 6),
-            GestureDetector(
-              onTap: () {
-                setState(() {
-                  if (expanded) {
-                    _expandedMatchKeys.remove(key);
-                  } else {
-                    _expandedMatchKeys.add(key);
-                  }
-                });
-              },
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        expanded ? Icons.expand_less : Icons.expand_more,
-                        size: 18,
-                        color: AppColors.textSecondary,
+            if (isCancelled &&
+                cancelReason != null &&
+                cancelReason.trim().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Reden: $cancelReason',
+                style: const TextStyle(color: AppColors.textSecondary),
+              ),
+            ],
+            if (!expanded) ...[
+              const SizedBox(height: 6),
+              Text(
+                _matchAttendanceStatusLabel(myStatus),
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                isPresent
+                    ? FilledButton(
+                        onPressed: isCancelled || isSavingAvailability
+                            ? null
+                            : () => _setMyStatus(
+                                match: ref,
+                                status: canResetOwnStatus
+                                    ? null
+                                    : (_isTrainerOrCoachForTeamCode(
+                                            ref.teamCode,
+                                          )
+                                          ? 'coach'
+                                          : 'playing'),
+                              ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.success,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 12,
+                          ),
+                          minimumSize: const Size(0, 44),
+                          textStyle: const TextStyle(fontSize: 14),
+                        ),
+                        child: const Text('Aanmelden'),
+                      )
+                    : OutlinedButton(
+                        onPressed: isCancelled || isSavingAvailability
+                            ? null
+                            : () => _setMyStatus(
+                                match: ref,
+                                status:
+                                    _isTrainerOrCoachForTeamCode(ref.teamCode)
+                                    ? 'coach'
+                                    : 'playing',
+                              ),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 12,
+                          ),
+                          minimumSize: const Size(0, 44),
+                          textStyle: const TextStyle(fontSize: 14),
+                        ),
+                        child: const Text('Aanmelden'),
                       ),
-                      const SizedBox(width: 4),
-                    ],
+                const SizedBox(width: 6),
+                isNotPlaying
+                    ? FilledButton(
+                        onPressed: isCancelled || isSavingAvailability
+                            ? null
+                            : () => _setMyStatus(
+                                match: ref,
+                                status: canResetOwnStatus
+                                    ? null
+                                    : 'not_playing',
+                              ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.amber.shade600,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 12,
+                          ),
+                          minimumSize: const Size(0, 44),
+                          textStyle: const TextStyle(fontSize: 14),
+                        ),
+                        child: const Text('Niet spelend'),
+                      )
+                    : OutlinedButton(
+                        onPressed: isCancelled || isSavingAvailability
+                            ? null
+                            : () => _setMyStatus(
+                                match: ref,
+                                status: 'not_playing',
+                              ),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 12,
+                          ),
+                          minimumSize: const Size(0, 44),
+                          textStyle: const TextStyle(fontSize: 14),
+                        ),
+                        child: const Text('Niet spelend'),
+                      ),
+                const SizedBox(width: 6),
+                isAfgemeld
+                    ? FilledButton(
+                        onPressed: isCancelled || isSavingAvailability
+                            ? null
+                            : () {
+                                if (canResetOwnStatus) {
+                                  _setMyStatus(match: ref, status: null);
+                                } else {
+                                  _confirmAndSetAfwezig(match: ref);
+                                }
+                              },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.error,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 12,
+                          ),
+                          minimumSize: const Size(0, 44),
+                          textStyle: const TextStyle(fontSize: 14),
+                        ),
+                        child: const Text('Afmelden'),
+                      )
+                    : OutlinedButton(
+                        onPressed: isCancelled || isSavingAvailability
+                            ? null
+                            : () => _confirmAndSetAfwezig(match: ref),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 12,
+                          ),
+                          minimumSize: const Size(0, 44),
+                          textStyle: const TextStyle(fontSize: 14),
+                        ),
+                        child: const Text('Afmelden'),
+                      ),
+              ],
+            ),
+            if (expanded) ...[
+              const SizedBox(height: 6),
+              AttendanceOverview(
+                expanded: expanded,
+                onToggle: () {
+                  setState(() {
+                    if (expanded) {
+                      _expandedMatchKeys.remove(key);
+                    } else {
+                      _expandedMatchKeys.add(key);
+                    }
+                  });
+                },
+                categories: [
+                  AttendanceOverviewCategory(
+                    label: 'Aangemeld',
+                    names: [...playing, ...coaches],
+                    trainerNames: {...trainerNames, ...coaches},
+                    tone: AttendanceOverviewTone.present,
                   ),
-                  const SizedBox(height: 4),
-                  _buildMatchAttendanceCategory(
-                    'Spelend',
-                    playing.length + coaches.length,
-                    [...playing, ...coaches],
-                    expanded,
-                    const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 13,
-                    ),
+                  AttendanceOverviewCategory(
+                    label: 'Afgemeld',
+                    names: afgemeld,
+                    trainerNames: trainerNames,
+                    tone: AttendanceOverviewTone.declined,
                   ),
-                  if (playing.isNotEmpty || coaches.isNotEmpty)
-                    const SizedBox(height: 4),
-                  _buildMatchAttendanceCategory(
-                    'Niet spelend',
-                    notPlaying.length,
-                    notPlaying,
-                    expanded,
-                    TextStyle(
-                      color: AppColors.textSecondary.withValues(alpha: 0.9),
-                      fontSize: 13,
-                    ),
+                  AttendanceOverviewCategory(
+                    label: 'Niet gereageerd',
+                    names: nietGereageerd,
+                    trainerNames: trainerNames,
+                    tone: AttendanceOverviewTone.pending,
                   ),
-                  if (notPlaying.isNotEmpty) const SizedBox(height: 4),
-                  _buildMatchAttendanceCategory(
-                    'Afgemeld',
-                    afgemeld.length,
-                    afgemeld,
-                    expanded,
-                    TextStyle(
-                      color: AppColors.textSecondary.withValues(alpha: 0.85),
-                      fontSize: 13,
-                    ),
-                  ),
-                  if (afgemeld.isNotEmpty) const SizedBox(height: 4),
-                  _buildMatchAttendanceCategory(
-                    'Niet gereageerd',
-                    nietGereageerd.length,
-                    nietGereageerd,
-                    expanded,
-                    TextStyle(
-                      color: AppColors.textSecondary.withValues(alpha: 0.7),
-                      fontSize: 13,
-                    ),
+                  AttendanceOverviewCategory(
+                    label: 'Niet spelend',
+                    names: notPlaying,
+                    trainerNames: trainerNames,
+                    tone: AttendanceOverviewTone.notPlaying,
                   ),
                 ],
               ),
-            ),
+              if (isHomeMatch) ...[
+                const SizedBox(height: 10),
+                Divider(
+                  height: 1,
+                  color: AppColors.darkBlue.withValues(alpha: 0.1),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Wedstrijdofficials',
+                  style: TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                _buildMatchInfoRow(
+                  icon: Icons.sports_outlined,
+                  label: 'Scheidsrechter',
+                  value: _formatRoleNames(referees),
+                  color: referees.isEmpty
+                      ? AppColors.warning
+                      : AppColors.success,
+                ),
+                _buildMatchInfoRow(
+                  icon: Icons.supervisor_account_outlined,
+                  label: '2de scheids / begeleider',
+                  value: _formatRoleNames(tweedeScheidsrechters),
+                  color: tweedeScheidsrechters.isEmpty
+                      ? AppColors.warning
+                      : AppColors.success,
+                ),
+                _buildMatchInfoRow(
+                  icon: Icons.scoreboard_outlined,
+                  label: 'Teller',
+                  value: _formatRoleNames(tellers),
+                  color: tellers.isEmpty
+                      ? AppColors.warning
+                      : AppColors.success,
+                ),
+              ],
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
+
+  String _matchAttendanceStatusLabel(String? status) => switch (status) {
+    'playing' => 'Jouw status: aangemeld',
+    'coach' => 'Jouw status: trainer/coach',
+    'not_playing' => 'Jouw status: niet spelend',
+    'afgemeld' => 'Jouw status: afgemeld',
+    _ => 'Jouw status: nog niet gereageerd',
+  };
 
   Future<void> _confirmAndSetAfwezig({required _MatchRef match}) async {
     final confirm = await showDialog<bool>(
@@ -2027,9 +1957,31 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
       );
     }
 
+    if (widget.nextOnly) {
+      if (_loading) return const LinearProgressIndicator();
+      final upcoming = _upcomingMatchRefs;
+      if (upcoming.isEmpty) return const Text('Geen aankomende wedstrijden.');
+      final next = upcoming.first;
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(8),
+          border: const Border(
+            left: BorderSide(color: AppColors.primary, width: 4),
+          ),
+        ),
+        child: _buildMatchRow(next, _teamDisplayLabelForCode(next.teamCode)),
+      );
+    }
+
     // Filter op geselecteerde teams
     final displayedMatchRefs = _upcomingMatchRefs
-        .where((r) => _selectedTeamCodes.contains(r.teamCode))
+        .where(
+          (r) => widget.focusedMatchKey != null
+              ? r.matchKey == widget.focusedMatchKey
+              : _selectedTeamCodes.contains(r.teamCode),
+        )
         .toList();
 
     // Wedstrijden gegroepeerd per dag (lokale datum) voor "Wedstrijden per dag".
@@ -2045,7 +1997,7 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
     final sortedDates = matchesByDate.keys.toList()..sort();
 
     // Teamfilter: aanvinken welke teams te tonen (alleen bij 2+ teams)
-    final showTeamFilter = _teams.length >= 2;
+    final showTeamFilter = widget.focusedMatchKey == null && _teams.length >= 2;
 
     final listChildren = <Widget>[
       if (showTeamFilter) ...[
@@ -2056,32 +2008,22 @@ class _NevoboWedstrijdenTabState extends State<NevoboWedstrijdenTab> {
           runSpacing: 6,
           children: _teams.map((team) {
             final selected = _selectedTeamCodes.contains(team.code);
-            return FilterChip(
-              label: Text(
-                NevoboApi.displayTeamCode(team.code),
-                style: TextStyle(
-                  color: selected ? AppColors.primary : AppColors.background,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
+            return AppFilterChip(
+              label: NevoboApi.displayTeamCode(team.code),
               selected: selected,
               onSelected: (_) => _toggleTeamSelection(team.code),
-              backgroundColor: AppColors.darkBlue,
-              selectedColor: AppColors.darkBlue,
-              side: BorderSide(
-                color: selected
-                    ? AppColors.primary.withValues(alpha: 0.95)
-                    : AppColors.darkBlue,
-                width: selected ? 1.6 : 1.0,
-              ),
-              checkmarkColor: AppColors.primary,
             );
           }).toList(),
         ),
         const SizedBox(height: 16),
       ],
       _buildSectionHeader('Wedstrijden per dag'),
-      if (sortedDates.isEmpty)
+      if (_checkingFixtures && sortedDates.isEmpty)
+        const Text(
+          'Wedstrijden ophalen...',
+          style: TextStyle(color: AppColors.textSecondary),
+        ),
+      if (sortedDates.isEmpty && !_checkingFixtures)
         const Padding(
           padding: EdgeInsets.only(top: 8, bottom: 16),
           child: Text(

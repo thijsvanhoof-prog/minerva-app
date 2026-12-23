@@ -6,8 +6,8 @@ class AppUI {
 
   static ThemeData theme() {
     final colorScheme = ColorScheme.light(
-      primary: AppColors.primary,        // oranje
-      surface: AppColors.background,     // lichte achtergrond
+      primary: AppColors.primary, // oranje
+      surface: AppColors.background, // lichte achtergrond
       onSurface: AppColors.onBackground, // donkerblauwe tekst
       error: AppColors.error,
     );
@@ -20,9 +20,7 @@ class AppUI {
       scaffoldBackgroundColor: Colors.transparent,
 
       // ✅ Alle iconen standaard oranje (tenzij je ze lokaal overschrijft)
-      iconTheme: const IconThemeData(
-        color: AppColors.primary,
-      ),
+      iconTheme: const IconThemeData(color: AppColors.primary),
 
       // Default CardTheme (legacy pages). New UI uses GlassCard instead.
       cardTheme: CardThemeData(
@@ -32,7 +30,7 @@ class AppUI {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppColors.cardRadius),
           side: BorderSide(
-            color: AppColors.primary.withValues(alpha: 0.55),
+            color: AppColors.darkBlue.withValues(alpha: 0.12),
             width: AppColors.cardBorderWidth,
           ),
         ),
@@ -60,21 +58,29 @@ class AppUI {
       // ✅ Buttons
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.primary,
+          backgroundColor: AppColors.darkBlue,
           foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppColors.cardRadius),
+          ),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppColors.cardRadius),
+          ),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          foregroundColor: AppColors.primary,
-        ),
+        style: TextButton.styleFrom(foregroundColor: AppColors.primary),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: AppColors.primary,
           side: BorderSide(
-            color: AppColors.primary.withValues(alpha: 0.55),
-            width: AppColors.cardBorderWidth,
+            color: AppColors.darkBlue.withValues(alpha: 0.18),
+            width: 1,
           ),
           padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
           shape: RoundedRectangleBorder(
@@ -127,9 +133,7 @@ class AppUI {
         }),
         checkColor: WidgetStateProperty.all(Colors.white),
         side: BorderSide(color: AppColors.darkBlue.withValues(alpha: 0.25)),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(6),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
       ),
 
       dividerTheme: DividerThemeData(
@@ -144,8 +148,8 @@ class AppUI {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppColors.cardRadius),
           side: BorderSide(
-            color: AppColors.primary.withValues(alpha: 0.55),
-            width: AppColors.cardBorderWidth,
+            color: AppColors.darkBlue.withValues(alpha: 0.12),
+            width: 1,
           ),
         ),
         titleTextStyle: const TextStyle(
@@ -153,9 +157,7 @@ class AppUI {
           fontWeight: FontWeight.w900,
           fontSize: 18,
         ),
-        contentTextStyle: const TextStyle(
-          color: AppColors.onBackground,
-        ),
+        contentTextStyle: const TextStyle(color: AppColors.onBackground),
       ),
 
       tabBarTheme: TabBarThemeData(
@@ -179,7 +181,10 @@ class AppUI {
             ),
           ),
           side: WidgetStateProperty.all(
-            BorderSide(color: AppColors.darkBlue.withValues(alpha: 0.18), width: 1),
+            BorderSide(
+              color: AppColors.darkBlue.withValues(alpha: 0.18),
+              width: 1,
+            ),
           ),
           backgroundColor: WidgetStateProperty.resolveWith((states) {
             final selected = states.contains(WidgetState.selected);
@@ -203,7 +208,7 @@ class AppUI {
         contentTextStyle: const TextStyle(color: Colors.white),
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(AppColors.cardRadius),
         ),
       ),
 
@@ -226,8 +231,8 @@ class AppUI {
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppColors.cardRadius),
           borderSide: BorderSide(
-            color: AppColors.primary.withValues(alpha: 0.55),
-            width: 1.5,
+            color: AppColors.darkBlue.withValues(alpha: 0.18),
+            width: 1,
           ),
         ),
         focusedBorder: OutlineInputBorder(

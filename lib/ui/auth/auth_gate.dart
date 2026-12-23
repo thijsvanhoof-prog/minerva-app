@@ -7,6 +7,7 @@ import 'package:minerva_app/ui/auth/auth_email_change_pending.dart';
 import 'package:minerva_app/ui/auth/reset_password_page.dart';
 import 'package:minerva_app/ui/components/top_message.dart';
 import 'package:minerva_app/ui/shell.dart';
+import 'package:minerva_app/ui/app_user_context.dart';
 
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
@@ -137,6 +138,9 @@ class _AuthGateState extends State<AuthGate> {
   Widget build(BuildContext context) {
     // App start altijd in de shell (gastmodus mogelijk).
     // Inloggen gebeurt via het Profiel-tabblad.
-    return const Shell();
+    final user = AppUserContext.of(context);
+    return Shell(
+      key: ValueKey('${user.profileId}|${user.attendanceProfileId}'),
+    );
   }
 }

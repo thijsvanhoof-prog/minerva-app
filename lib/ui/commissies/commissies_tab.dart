@@ -1,11 +1,15 @@
+import '../../utils/dutch_weekday.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:minerva_app/ui/app_colors.dart';
 import 'package:minerva_app/ui/app_user_context.dart';
 import 'package:minerva_app/ui/committees/committee_normalization.dart';
+import 'package:minerva_app/ui/components/app_filter_chip.dart';
+import 'package:minerva_app/ui/components/club_section_banner.dart';
 import 'package:minerva_app/ui/components/glass_card.dart';
 import 'package:minerva_app/ui/components/tab_page_header.dart';
+import 'package:minerva_app/ui/components/top_message.dart';
 import 'package:minerva_app/ui/display_name_overrides.dart'
     show unknownUserName;
 import 'package:minerva_app/ui/shell.dart';
@@ -13,6 +17,7 @@ import 'package:minerva_app/profiel/admin_gebruikersnamen_page.dart';
 import 'package:minerva_app/ui/bestuur/bestuur_tab.dart';
 import 'package:minerva_app/ui/tc/tc_tab.dart';
 import 'package:minerva_app/ui/tasks/my_tasks_tab.dart';
+import 'package:minerva_app/ui/info/info_tab.dart';
 
 class CommissiesTab extends StatelessWidget {
   const CommissiesTab({super.key});
@@ -85,71 +90,11 @@ class CommissiesTab extends StatelessWidget {
       canManageAccounts: ctx.canManageAccounts,
     );
 
-    if (committees.isEmpty) {
-      return Scaffold(
-        backgroundColor: Colors.transparent,
-        body: SafeArea(
-          top: false,
-          bottom: false,
-          child: Column(
-            children: [
-              TabPageHeader(
-                child: Text(
-                  'Commissies',
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    color: AppColors.primary,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-              Expanded(
-                child: RefreshIndicator(
-                  color: AppColors.primary,
-                  onRefresh: () async {
-                    await ctx.reloadUserContext?.call();
-                  },
-                  child: ListView(
-                    padding: EdgeInsets.fromLTRB(
-                      16,
-                      16,
-                      16,
-                      16 + MediaQuery.paddingOf(context).bottom,
-                    ),
-                    children: [
-                      GlassCard(
-                        padding: const EdgeInsets.all(20),
-                        child: Column(
-                          children: [
-                            Icon(
-                              Icons.badge_outlined,
-                              size: 48,
-                              color: AppColors.textSecondary,
-                            ),
-                            const SizedBox(height: 16),
-                            Text(
-                              commissiesEmptyMessage,
-                              style: Theme.of(context).textTheme.titleMedium
-                                  ?.copyWith(
-                                    color: AppColors.onBackground,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // Lazy: bouw alleen de geselecteerde tab (voorkomt freeze bij Shell-start)
+    // Contactpersonen zijn voor iedereen zichtbaar. De bestaande functionele
+    // commissiepagina's verschijnen alleen voor gekoppelde commissies.
     return DefaultTabController(
-      length: committees.length,
+      animationDuration: const Duration(milliseconds: 160),
+      length: committees.length + 1,
       initialIndex: 0,
       child: _CommissiesTabBody(committees: committees),
     );
@@ -168,6 +113,32 @@ class _CommissiesTabBody extends StatefulWidget {
 class _CommissiesTabBodyState extends State<_CommissiesTabBody> {
   bool _nevoboTableMissing = false;
   bool _schemaCheckDone = false;
+  TabController? _tabController;
+  int _selectedTabIndex = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final controller = DefaultTabController.of(context);
+    if (identical(_tabController, controller)) return;
+    _tabController?.removeListener(_handleTabChange);
+    _tabController = controller;
+    _selectedTabIndex = controller.index;
+    controller.addListener(_handleTabChange);
+  }
+
+  void _handleTabChange() {
+    final index = _tabController?.index ?? 0;
+    if (mounted && index != _selectedTabIndex) {
+      setState(() => _selectedTabIndex = index);
+    }
+  }
+
+  @override
+  void dispose() {
+    _tabController?.removeListener(_handleTabChange);
+    super.dispose();
+  }
 
   Future<void> _checkNevoboTable() async {
     if (_schemaCheckDone) return;
@@ -191,7 +162,7 @@ class _CommissiesTabBodyState extends State<_CommissiesTabBody> {
         !_schemaCheckDone) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _checkNevoboTable());
     }
-    final controller = DefaultTabController.of(context);
+    final controller = _tabController ?? DefaultTabController.of(context);
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SafeArea(
@@ -200,12 +171,22 @@ class _CommissiesTabBodyState extends State<_CommissiesTabBody> {
         child: Column(
           children: [
             TabPageHeader(
-              child: Text(
-                'Commissies',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  color: AppColors.primary,
-                  fontWeight: FontWeight.w800,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.committees.isEmpty ? 'Contact' : 'Commissies',
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  const Text(
+                    'Samen voor Minerva',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                ],
               ),
             ),
             if (_nevoboTableMissing) ...[
@@ -236,49 +217,128 @@ class _CommissiesTabBodyState extends State<_CommissiesTabBody> {
               ),
               const SizedBox(height: 8),
             ],
-            Padding(
-              padding: AppColors.tabContentPadding,
-              child: GlassCard(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                showBorder: false,
-                showShadow: false,
-                child: TabBar(
-                  controller: controller,
-                  isScrollable: widget.committees.length > 2,
-                  tabAlignment: TabAlignment.center,
-                  dividerColor: Colors.transparent,
-                  indicator: BoxDecoration(
-                    color: AppColors.darkBlue,
-                    borderRadius: BorderRadius.circular(AppColors.cardRadius),
+            if (widget.committees.isNotEmpty && _selectedTabIndex != 0)
+              Padding(
+                padding: AppColors.tabContentPadding,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      AppFilterChip(
+                        label: 'Contacten',
+                        selected: _selectedTabIndex == 0,
+                        onSelected: (_) => controller.animateTo(0),
+                      ),
+                      ...widget.committees.indexed.map((entry) {
+                        final index = entry.$1 + 1;
+                        final committee = entry.$2;
+                        return Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: AppFilterChip(
+                            label: CommissiesTab._formatTabLabel(committee),
+                            selected: _selectedTabIndex == index,
+                            onSelected: (_) => controller.animateTo(index),
+                          ),
+                        );
+                      }),
+                    ],
                   ),
-                  indicatorSize: TabBarIndicatorSize.tab,
-                  labelColor: AppColors.primary,
-                  unselectedLabelColor: AppColors.textSecondary,
-                  tabs: widget.committees
-                      .map((c) => Tab(text: CommissiesTab._formatTabLabel(c)))
-                      .toList(),
                 ),
               ),
-            ),
             Expanded(
               child: TabBarView(
                 controller: controller,
-                children: widget.committees
-                    .map(
-                      (c) => _CommitteeContent(
-                        committeeKey: c,
-                        committeeName: CommissiesTab._formatCommitteeName(c),
-                      ),
-                    )
-                    .toList(),
+                children: [
+                  InfoTab(
+                    compactView: true,
+                    header: widget.committees.isEmpty || _selectedTabIndex != 0
+                        ? null
+                        : _CommitteeDirectory(
+                            committees: widget.committees,
+                            onOpen: (index) => controller.animateTo(index + 1),
+                          ),
+                  ),
+                  ...widget.committees.map(
+                    (c) => _CommitteeContent(
+                      committeeKey: c,
+                      committeeName: CommissiesTab._formatCommitteeName(c),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _CommitteeDirectory extends StatefulWidget {
+  const _CommitteeDirectory({required this.committees, required this.onOpen});
+  final List<String> committees;
+  final ValueChanged<int> onOpen;
+  @override
+  State<_CommitteeDirectory> createState() => _CommitteeDirectoryState();
+}
+
+class _CommitteeDirectoryState extends State<_CommitteeDirectory> {
+  String? selected;
+  @override
+  Widget build(BuildContext context) {
+    final list = widget.committees;
+    final current = list.contains(selected)
+        ? selected!
+        : list.firstWhere(
+            (c) => normalizeCommitteeKey(c) != 'admin',
+            orElse: () => list.first,
+          );
+    final name = CommissiesTab._formatCommitteeName(current);
+    final key = normalizeCommitteeKey(current);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ClubSectionBanner.committees(
+          action: list.length > 1 && name == CommissiesTab._formatTabLabel(current)
+              ? 'Open $name'
+              : name,
+          onPressed: () => widget.onOpen(list.indexOf(current)),
+        ),
+        const SizedBox(height: 16),
+        if (list.length > 1 || CommissiesTab._formatTabLabel(current) != name)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final c in list)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8, bottom: 10),
+                    child: AppFilterChip(
+                      label: CommissiesTab._formatTabLabel(c),
+                      selected: c == current,
+                      onSelected: (_) {
+                        if (c == 'admin' || c == current) {
+                          widget.onOpen(list.indexOf(c));
+                        } else {
+                          setState(() => selected = c);
+                        }
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        if (key != 'admin')
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: _CommitteeMeetingAction(
+              key: ValueKey(current),
+              committeeKey: key,
+              committeeName: name,
+            ),
+          ),
+        const SizedBox(height: 20),
+      ],
     );
   }
 }
@@ -302,87 +362,272 @@ class _CommitteeContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final key = _resolveCommitteeKey(committeeKey);
+    Widget content;
 
     // Technische commissie: TC-taken (trainingen, wedstrijden, teams)
     if (key == 'technische-commissie') {
-      return const TcTab();
-    }
-
-    // Bestuur: trainingen, wedstrijden, commissies beheren + aanmeldingen
-    if (key == 'bestuur') {
-      return const BestuurTab();
-    }
-
-    // Wedstrijdzaken: teamtaken + overzicht (altijd volledig zichtbaar)
-    if (key == 'wedstrijdzaken') {
-      return const MyTasksTab(forceFullView: true);
-    }
-
-    // Scheidsrechters/Tellers: alle wedstrijden met fluit/tel-aanmelding.
-    if (key == 'scheidsrechters-tellers') {
-      return const MyTasksTab(stOverviewMode: true);
-    }
-
-    // Communicatie, Jeugd en Evenementen: aanmeldingen op activiteiten.
-    if (key == 'communicatie' ||
+      content = const TcTab();
+    } else if (key == 'bestuur') {
+      content = const BestuurTab();
+    } else if (key == 'wedstrijdzaken') {
+      content = const MyTasksTab(forceFullView: true);
+    } else if (key == 'scheidsrechters-tellers') {
+      content = const MyTasksTab(stOverviewMode: true);
+    } else if (key == 'communicatie' ||
         key == 'jeugdcommissie' ||
         key == 'evenementen') {
-      return const CommitteeAgendaRsvpsView();
+      content = const CommitteeAgendaRsvpsView();
+    } else if (key == 'admin') {
+      return const AdminGebruikersnamenPage(embedded: true);
+    } else {
+      content = _GenericCommitteeView(committeeName: committeeName);
     }
 
-    // Admin: gebruikersnamen, etc.
-    if (key == 'admin') {
-      return const _AdminCommitteeView();
-    }
-
-    // Overige commissies: contact/info
-    return _GenericCommitteeView(committeeName: committeeName);
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: _CommitteeMeetingAction(
+            committeeKey: key,
+            committeeName: committeeName,
+          ),
+        ),
+        Expanded(child: content),
+      ],
+    );
   }
 }
 
-class _AdminCommitteeView extends StatelessWidget {
-  const _AdminCommitteeView();
+class _CommitteeMeetingAction extends StatefulWidget {
+  final String committeeKey;
+  final String committeeName;
+
+  const _CommitteeMeetingAction({
+    super.key,
+    required this.committeeKey,
+    required this.committeeName,
+  });
+
+  @override
+  State<_CommitteeMeetingAction> createState() =>
+      _CommitteeMeetingActionState();
+}
+
+class _CommitteeMeetingActionState extends State<_CommitteeMeetingAction> {
+  final SupabaseClient _client = Supabase.instance.client;
+  bool _saving = false;
+
+  String _two(int value) => value.toString().padLeft(2, '0');
+
+  Future<void> _addMeeting() async {
+    final now = DateTime.now();
+    var start = DateTime(now.year, now.month, now.day + 1, 19, 30);
+    var end = start.add(const Duration(hours: 1, minutes: 30));
+    final titleController = TextEditingController(
+      text: '${widget.committeeName} vergadering',
+    );
+    final locationController = TextEditingController();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Vergadering toevoegen'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: titleController,
+                  decoration: const InputDecoration(labelText: 'Titel'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: locationController,
+                  decoration: const InputDecoration(labelText: 'Locatie'),
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.calendar_today_outlined,
+                    color: AppColors.primary,
+                  ),
+                  title: const Text('Datum'),
+                  subtitle: Text(
+                    '${dutchWeekday(start)} ${_two(start.day)}-${_two(start.month)}-${start.year}',
+                  ),
+                  onTap: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: start,
+                      firstDate: now,
+                      lastDate: DateTime(now.year + 3),
+                    );
+                    if (picked == null) return;
+                    setDialogState(() {
+                      final duration = end.difference(start);
+                      start = DateTime(
+                        picked.year,
+                        picked.month,
+                        picked.day,
+                        start.hour,
+                        start.minute,
+                      );
+                      end = start.add(duration);
+                    });
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.schedule_outlined,
+                    color: AppColors.primary,
+                  ),
+                  title: const Text('Begintijd'),
+                  subtitle: Text('${_two(start.hour)}:${_two(start.minute)}'),
+                  onTap: () async {
+                    final picked = await showTimePicker(
+                      context: context,
+                      initialTime: TimeOfDay.fromDateTime(start),
+                    );
+                    if (picked == null) return;
+                    setDialogState(() {
+                      final duration = end.difference(start);
+                      start = DateTime(
+                        start.year,
+                        start.month,
+                        start.day,
+                        picked.hour,
+                        picked.minute,
+                      );
+                      end = start.add(duration);
+                    });
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.timelapse_outlined,
+                    color: AppColors.primary,
+                  ),
+                  title: const Text('Eindtijd'),
+                  subtitle: Text('${_two(end.hour)}:${_two(end.minute)}'),
+                  onTap: () async {
+                    final picked = await showTimePicker(
+                      context: context,
+                      initialTime: TimeOfDay.fromDateTime(end),
+                    );
+                    if (picked == null) return;
+                    setDialogState(() {
+                      end = DateTime(
+                        start.year,
+                        start.month,
+                        start.day,
+                        picked.hour,
+                        picked.minute,
+                      );
+                      if (!end.isAfter(start)) {
+                        end = end.add(const Duration(days: 1));
+                      }
+                    });
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Annuleren'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Toevoegen'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final title = titleController.text.trim();
+    final location = locationController.text.trim();
+    titleController.dispose();
+    locationController.dispose();
+    if (confirmed != true || title.isEmpty || !mounted) return;
+
+    setState(() => _saving = true);
+    try {
+      final payload = <String, dynamic>{
+        'title': title,
+        'description': 'Vergadering van ${widget.committeeName}',
+        'location': location,
+        'can_rsvp': false,
+        'start_datetime': start.toUtc().toIso8601String(),
+        'end_datetime': end.toUtc().toIso8601String(),
+        'event_date': '${start.year}-${_two(start.month)}-${_two(start.day)}',
+        'event_time': '${_two(start.hour)}:${_two(start.minute)}:00',
+        'end_date': '${end.year}-${_two(end.month)}-${_two(end.day)}',
+        'end_time': '${_two(end.hour)}:${_two(end.minute)}:00',
+      };
+      // Commissievergaderingen worden stil opgeslagen; hiervoor nooit pushen.
+      try {
+        await _client.from('home_agenda').insert(payload);
+      } on PostgrestException catch (error) {
+        if (error.code != 'PGRST204') rethrow;
+        final modernPayload = <String, dynamic>{...payload}
+          ..remove('event_date')
+          ..remove('event_time')
+          ..remove('end_date')
+          ..remove('end_time');
+        try {
+          await _client.from('home_agenda').insert(modernPayload);
+        } on PostgrestException catch (modernError) {
+          if (modernError.code != 'PGRST204') rethrow;
+          final legacyPayload = <String, dynamic>{...payload}
+            ..remove('start_datetime')
+            ..remove('end_datetime');
+          await _client.from('home_agenda').insert(legacyPayload);
+        }
+      }
+
+      final confirmation = await _client
+          .from('home_agenda')
+          .select('agenda_id')
+          .eq('title', title)
+          .limit(1);
+      if ((confirmation as List<dynamic>).isEmpty) {
+        throw StateError('De vergadering kon niet worden teruggelezen.');
+      }
+      if (!mounted) return;
+      showTopMessage(context, 'Vergadering toegevoegd aan de Clubagenda.');
+    } catch (error) {
+      if (!mounted) return;
+      showTopMessage(
+        context,
+        'Vergadering toevoegen mislukt: $error',
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        12,
-        16,
-        16 + MediaQuery.paddingOf(context).bottom,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          GlassCard(
-            child: ListTile(
-              leading: const Icon(
-                Icons.admin_panel_settings_outlined,
-                color: AppColors.primary,
-              ),
-              title: const Text(
-                'Gebruikersnamen en accounts',
-                style: TextStyle(
-                  color: AppColors.onBackground,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              subtitle: const Text(
-                'Bekijk alle accounts, wijzig gebruikersnamen of verwijder accounts.',
-                style: TextStyle(color: AppColors.textSecondary),
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => const AdminGebruikersnamenPage(),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton.icon(
+        onPressed: _saving ? null : _addMeeting,
+        icon: _saving
+            ? const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.edit_calendar_outlined, size: 20),
+        label: Text(
+          _saving ? 'Vergadering toevoegen...' : 'Vergadering toevoegen',
+        ),
       ),
     );
   }
@@ -486,7 +731,7 @@ class _CommitteeAgendaRsvpsViewState extends State<CommitteeAgendaRsvpsView> {
     final dt = DateTime.tryParse(raw?.toString() ?? '')?.toLocal();
     if (dt == null) return 'Datum onbekend';
     String two(int n) => n.toString().padLeft(2, '0');
-    return '${two(dt.day)}-${two(dt.month)}-${dt.year} ${two(dt.hour)}:${two(dt.minute)}';
+    return '${dutchWeekday(dt)} ${two(dt.day)}-${two(dt.month)}-${dt.year} ${two(dt.hour)}:${two(dt.minute)}';
   }
 
   Future<void> _load() async {

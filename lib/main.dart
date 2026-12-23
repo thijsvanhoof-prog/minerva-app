@@ -15,8 +15,12 @@ import 'package:minerva_app/ui/auth/auth_gate.dart';
 import 'package:minerva_app/ui/notifications/notification_service.dart';
 import 'package:minerva_app/ui/branded_background.dart';
 import 'package:minerva_app/ui/user_app_bootstrap.dart';
+import 'package:minerva_app/ui/shell.dart' show Shell;
 
 Future<void> main() async {
+  if (const bool.fromEnvironment('MEASURE_STARTUP')) {
+    Shell.startup = Stopwatch()..start();
+  }
   return runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
 
@@ -54,13 +58,15 @@ Future<void> main() async {
       // Firebase alleen op iOS/Android (FCM push); op macOS/web geen config en niet nodig.
       final isMobile = defaultTargetPlatform == TargetPlatform.iOS ||
           defaultTargetPlatform == TargetPlatform.android;
-      if (!kIsWeb && isMobile) {
+      Future<void> preparePush() async {
+        if (kIsWeb || !isMobile) return;
         try {
           await Firebase.initializeApp();
         } catch (e) {
           debugPrint('Firebase init failed (push uit): $e');
         }
       }
+      final pushReady = preparePush();
 
       await dotenv.load(fileName: '.env');
 
@@ -73,13 +79,6 @@ Future<void> main() async {
           'SUPABASE_URL en SUPABASE_ANON_KEY moeten zijn ingesteld in .env.',
         );
       }
-
-      // Safe debug: helps confirm which key is actually loaded from the bundled `.env` asset.
-      final keyPreview = supabaseKey.length <= 24
-          ? supabaseKey
-          : '${supabaseKey.substring(0, 20)}…${supabaseKey.substring(supabaseKey.length - 4)}';
-      debugPrint('Supabase URL: $supabaseUrl');
-      debugPrint('Supabase key preview: $keyPreview');
 
       // Guardrails: a common misconfig is pasting a secret key (sb_secret_...) instead of the
       // project's anon/public (JWT-like) key. That will cause "Invalid API key" errors at runtime.
@@ -115,11 +114,13 @@ Future<void> main() async {
         anonKey: supabaseKey,
       );
 
+      NotificationService.firebaseReady = pushReady;
       runApp(const MinervaApp());
 
       // FCM na eerste frame initialiseren (iOS: voorkomt problemen met debug-verbinding bij opstart).
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         try {
+          await pushReady;
           await NotificationService.initialize();
         } catch (e) {
           debugPrint('Notification init failed (push uit): $e');

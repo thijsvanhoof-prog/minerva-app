@@ -1,7 +1,38 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva_app/ui/trainingen_wedstrijden/match_task_roles.dart';
+import 'package:minerva_app/ui/trainingen_wedstrijden/nevobo_wedstrijden_tab.dart';
 
 void main() {
+  group('thuiswedstrijdherkenning voor officials', () {
+    test('herkent gangbare scheidingstekens en tegen', () {
+      expect(
+        isMinervaHomeMatchSummary('Minerva Heren 2 - VVC Vught Heren 1', 'HS2'),
+        isTrue,
+      );
+      expect(
+        isMinervaHomeMatchSummary('Minerva HS 2 – VVC Vught HS 1', 'HS2'),
+        isTrue,
+      );
+      expect(
+        isMinervaHomeMatchSummary('Minerva Heren 2 tegen VVC Heren 1', 'HS2'),
+        isTrue,
+      );
+    });
+
+    test('laat officials weg bij uitwedstrijden', () {
+      expect(
+        isMinervaHomeMatchSummary('VVC Vught Heren 1 - Minerva Heren 2', 'HS2'),
+        isFalse,
+      );
+    });
+
+    test('kiest bij interne wedstrijd alleen het thuisteam', () {
+      const summary = 'Minerva Heren 2 - Minerva Heren 1';
+      expect(isMinervaHomeMatchSummary(summary, 'HS2'), isTrue);
+      expect(isMinervaHomeMatchSummary(summary, 'HS1'), isFalse);
+    });
+  });
+
   group('match task roles', () {
     test('recognizes three independent task types from link row', () {
       final row = {

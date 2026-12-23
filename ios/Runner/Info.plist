@@ -41,6 +41,10 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>mailto</string>
+	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>We gebruiken je locatie niet actief. iOS vereist deze melding omdat één van de gebruikte libraries mogelijk locatie-API’s kan aanroepen.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

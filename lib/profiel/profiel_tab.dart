@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:minerva_app/ui/components/app_back_button.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:minerva_app/ui/components/glass_card.dart';
 import 'package:minerva_app/ui/components/tab_page_header.dart';
+import 'package:minerva_app/ui/components/profile_avatar.dart';
 import 'package:minerva_app/ui/app_user_context.dart';
 import 'package:minerva_app/ui/components/top_message.dart';
 import 'package:minerva_app/profiel/ouder_kind_koppel_page.dart';
-import 'package:minerva_app/ui/notifications/notification_settings_page.dart';
+import 'package:minerva_app/ui/info/info_tab.dart';
 import 'package:minerva_app/ui/notifications/notification_service.dart';
 import 'package:minerva_app/ui/trainingen_wedstrijden/nevobo_api.dart';
 import 'package:minerva_app/ui/auth/auth_page.dart';
@@ -1140,11 +1142,21 @@ class _ProfielTabState extends State<ProfielTab> {
         child: Column(
           children: [
             TabPageHeader(
+              showProfileButton: false,
               child: Text(
                 'Profiel',
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                   color: AppColors.primary,
                   fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 6, 16, 6),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: AppBackButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
                 ),
               ),
             ),
@@ -1319,6 +1331,7 @@ class _ProfielTabState extends State<ProfielTab> {
     return [
       GlassCard(
         child: ListTile(
+          leading: const ProfileAvatar(size: 56),
           title: const Text(
             'Ingelogd als',
             style: TextStyle(
@@ -1358,6 +1371,31 @@ class _ProfielTabState extends State<ProfielTab> {
               : null,
         ),
       ),
+      const SizedBox(height: 12),
+
+      GlassCard(
+        child: ListTile(
+          leading: const Icon(Icons.contact_mail_outlined),
+          title: const Text(
+            'Contact',
+            style: TextStyle(
+              color: AppColors.onBackground,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          subtitle: const Text(
+            'Bestuur, commissies en andere contactpersonen.',
+            style: TextStyle(color: AppColors.textSecondary),
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () {
+            Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => const InfoTab()));
+          },
+        ),
+      ),
+
       const SizedBox(height: 12),
 
       // Rollen: toon alleen als de gebruiker minstens één rol heeft.
@@ -1523,78 +1561,6 @@ class _ProfielTabState extends State<ProfielTab> {
         _buildOuderKindCard(context),
         const SizedBox(height: 12),
       ],
-
-      GlassCard(
-        child: ListTile(
-          leading: const Icon(
-            Icons.notifications_outlined,
-            color: AppColors.iconMuted,
-          ),
-          title: Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Notificaties',
-                  style: TextStyle(
-                    color: AppColors.onBackground,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              Tooltip(
-                message:
-                    'Agenda: bij nieuwe of gewijzigde agenda-items. '
-                    'Nieuws: bij nieuwe berichten. Uitgelicht: bij nieuwe uitgelichte items. '
-                    'Stand: bij wijziging van de stand. Trainingen: bij nieuwe of gewijzigde trainingen.',
-                child: GestureDetector(
-                  onTap: () {
-                    showDialog(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('Wanneer krijg je notificaties?'),
-                        content: const SingleChildScrollView(
-                          child: Text(
-                            '• Agenda: bij nieuwe of gewijzigde agenda-items\n'
-                            '• Nieuws: bij nieuwe berichten op de homepagina\n'
-                            '• Uitgelicht: bij nieuwe uitgelichte items\n'
-                            '• Stand: bij wijziging van de stand van je team\n'
-                            '• Trainingen: bij nieuwe of gewijzigde trainingen',
-                            style: TextStyle(color: AppColors.onBackground),
-                          ),
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            child: const Text('Ok'),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                  child: const Icon(
-                    Icons.info_outline,
-                    size: 20,
-                    color: AppColors.iconMuted,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          subtitle: const Text(
-            'Kies waar je meldingen van wilt krijgen.',
-            style: TextStyle(color: AppColors.textSecondary),
-          ),
-          onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => const NotificationSettingsPage(),
-              ),
-            );
-          },
-        ),
-      ),
-
-      const SizedBox(height: 12),
 
       // Email wijzigen
       GlassCard(

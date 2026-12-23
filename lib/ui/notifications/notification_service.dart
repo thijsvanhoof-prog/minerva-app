@@ -1,10 +1,13 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'notification_preferences.dart';
 
 /// Pushnotificaties via Firebase Cloud Messaging (FCM).
 /// Tokens en voorkeuren staan in Supabase (push_tokens, notification_preferences).
@@ -14,6 +17,82 @@ class NotificationService {
   static bool _firebaseInitialized = false;
   static bool _tokenRefreshListenerAttached = false;
   static final Map<String, DateTime> _cooldowns = {};
+  static Future<void> _favoriteWrites = Future<void>.value();
+
+  static Future<NotificationPreferences> getPreferences() async {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null) throw StateError('Log in om meldingen in te stellen.');
+    final row = await Supabase.instance.client
+        .from('notification_preferences')
+        .select()
+        .eq('user_id', userId)
+        .maybeSingle();
+    return NotificationPreferences.fromRow(row ?? const {});
+  }
+
+  static Future<NotificationPreferences> savePreferences(
+    NotificationPreferences preferences,
+  ) async {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null) throw StateError('Geen ingelogd account.');
+    final row = await Supabase.instance.client
+        .from('notification_preferences')
+        .upsert({
+          'user_id': userId,
+          ...preferences.toRow(),
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        }, onConflict: 'user_id')
+        .select()
+        .single();
+    return NotificationPreferences.fromRow(row);
+  }
+
+  static Future<void> saveFavoriteTeamCodes(List<String> codes) {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null) return Future<void>.value();
+    final normalized = codes
+        .map((code) => code.trim().toUpperCase())
+        .toSet()
+        .toList();
+    final write = _favoriteWrites.catchError((Object _) {}).then((_) async {
+      await Supabase.instance.client.from('notification_preferences').upsert({
+        'user_id': userId,
+        'favorite_team_codes': normalized,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }, onConflict: 'user_id');
+      final local = await SharedPreferences.getInstance();
+      await local.setString('nevobo_standen_favorites_owner', userId);
+    });
+    _favoriteWrites = write;
+    return write;
+  }
+
+  /// Import existing on-device favorites once; an explicit empty cloud list wins.
+  static Future<List<String>> loadFavoriteTeamCodes() async {
+    final local = await SharedPreferences.getInstance();
+    final raw = local.getString('nevobo_standen_favorites');
+    final legacy = raw == null
+        ? <String>[]
+        : (jsonDecode(raw) as List).map((code) => code.toString()).toList();
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null) return legacy;
+    final owner = local.getString('nevobo_standen_favorites_owner');
+    final ownLegacy = owner == null || owner == userId ? legacy : <String>[];
+    final row = await Supabase.instance.client
+        .from('notification_preferences')
+        .select('favorite_team_codes')
+        .eq('user_id', userId)
+        .maybeSingle();
+    if (row?['favorite_team_codes'] == null) {
+      await saveFavoriteTeamCodes(ownLegacy);
+      return ownLegacy;
+    }
+    return (row!['favorite_team_codes'] as List)
+        .map((code) => code.toString())
+        .toList();
+  }
+
+  static Future<void>? firebaseReady;
 
   static bool get pushSupported {
     if (kIsWeb) return false;
@@ -24,10 +103,13 @@ class NotificationService {
   /// Initialiseer Firebase en vraag toestemming. Roept geen Supabase aan (geen user nodig).
   /// Firebase.initializeApp() wordt in main.dart aangeroepen; hier alleen permission vragen.
   static Future<void> initialize() async {
+    if (const bool.fromEnvironment('ISOLATED_STARTUP_TEST')) return;
     if (kIsWeb) return;
     if (!Platform.isIOS && !Platform.isAndroid) return;
     if (_firebaseInitialized) return;
-    if (Firebase.apps.isEmpty) return; // al in main() gefaald of nog niet gedaan
+    if (Firebase.apps.isEmpty) {
+      return; // al in main() gefaald of nog niet gedaan
+    }
     _firebaseInitialized = true;
     try {
       await FirebaseMessaging.instance.requestPermission(
@@ -62,15 +144,12 @@ class NotificationService {
     required String token,
   }) async {
     final platform = Platform.isIOS ? 'ios' : 'android';
-    await Supabase.instance.client.from('push_tokens').upsert(
-          {
-            'user_id': userId,
-            'token': token,
-            'platform': platform,
-            'updated_at': DateTime.now().toUtc().toIso8601String(),
-          },
-          onConflict: 'user_id,token',
-        );
+    await Supabase.instance.client.from('push_tokens').upsert({
+      'user_id': userId,
+      'token': token,
+      'platform': platform,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    }, onConflict: 'user_id,token');
   }
 
   /// Roept aan bij uitloggen: verwijdert tokens van de huidige user uit Supabase.
@@ -95,7 +174,9 @@ class NotificationService {
   }
 
   /// Vraag om toestemmingsdialoog. fallbackToSettings: of we naar app-instellingen kunnen deep linken.
-  static Future<bool> requestNotificationPermission(bool fallbackToSettings) async {
+  static Future<bool> requestNotificationPermission(
+    bool fallbackToSettings,
+  ) async {
     if (!pushSupported || !_firebaseInitialized) return false;
     final settings = await FirebaseMessaging.instance.requestPermission(
       alert: true,
@@ -130,14 +211,11 @@ class NotificationService {
     final userId = Supabase.instance.client.auth.currentUser?.id;
     if (userId == null) return;
     try {
-      await Supabase.instance.client.from('notification_preferences').upsert(
-            {
-              'user_id': userId,
-              'notify_enabled': enabled,
-              'updated_at': DateTime.now().toUtc().toIso8601String(),
-            },
-            onConflict: 'user_id',
-          );
+      await Supabase.instance.client.from('notification_preferences').upsert({
+        'user_id': userId,
+        'notify_enabled': enabled,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }, onConflict: 'user_id');
     } catch (_) {
       rethrow;
     }
@@ -146,11 +224,15 @@ class NotificationService {
   /// Registreer het FCM-token voor de ingelogde user in Supabase. Aanroepen na inloggen of op de notificatiepagina.
   static Future<void> registerToken() async {
     if (!pushSupported || !_firebaseInitialized) {
-      throw Exception('Push niet beschikbaar op dit platform of Firebase niet geïnitialiseerd.');
+      throw Exception(
+        'Push niet beschikbaar op dit platform of Firebase niet geïnitialiseerd.',
+      );
     }
     final userId = Supabase.instance.client.auth.currentUser?.id;
     if (userId == null) {
-      throw Exception('Geen ingelogde gebruiker gevonden voor token-registratie.');
+      throw Exception(
+        'Geen ingelogde gebruiker gevonden voor token-registratie.',
+      );
     }
 
     final messaging = FirebaseMessaging.instance;
@@ -199,6 +281,9 @@ class NotificationService {
 
   /// Na inloggen: token registreren en standaardvoorkeur zetten als die nog niet bestaat.
   static Future<void> syncUser({required String profileId}) async {
+    await firebaseReady;
+    await initialize();
+    if (Supabase.instance.client.auth.currentUser?.id != profileId) return;
     if (!pushSupported || !_firebaseInitialized) return;
     try {
       await registerToken();
@@ -225,6 +310,8 @@ class NotificationService {
   static Future<void> sendBroadcastUpdate({
     required String title,
     required String body,
+    NotificationCategory? category,
+    List<String> teamCodes = const [],
     String? dedupeKey,
     int? cooldownSeconds,
   }) async {
@@ -247,6 +334,8 @@ class NotificationService {
           'title': t,
           'body': b,
           'broadcast': true,
+          if (category != null) 'category': category.key,
+          if (teamCodes.isNotEmpty) 'team_codes': teamCodes,
           if (dedupeKey != null && dedupeKey.trim().isNotEmpty)
             'dedupe_key': dedupeKey.trim(),
           if (cooldownSeconds != null && cooldownSeconds > 0)
@@ -326,6 +415,7 @@ class NotificationService {
     required String title,
     required String body,
     required int teamId,
+    NotificationCategory? category,
     String? dedupeKey,
     int? cooldownSeconds,
   }) async {
@@ -348,6 +438,7 @@ class NotificationService {
           'title': t,
           'body': b,
           'team_id': teamId,
+          if (category != null) 'category': category.key,
           if (dedupeKey != null && dedupeKey.trim().isNotEmpty)
             'dedupe_key': dedupeKey.trim(),
           if (cooldownSeconds != null && cooldownSeconds > 0)
@@ -364,6 +455,7 @@ class NotificationService {
     required String title,
     required String body,
     required String teamCode,
+    NotificationCategory? category,
     String? dedupeKey,
     int? cooldownSeconds,
   }) async {
@@ -388,6 +480,7 @@ class NotificationService {
           'title': t,
           'body': b,
           'nevobo_team_code': code,
+          if (category != null) 'category': category.key,
           if (dedupeKey != null && dedupeKey.trim().isNotEmpty)
             'dedupe_key': dedupeKey.trim(),
           if (cooldownSeconds != null && cooldownSeconds > 0)
@@ -404,6 +497,7 @@ class NotificationService {
     required String title,
     required String body,
     required List<int> teamIds,
+    NotificationCategory? category,
     String? dedupeKey,
     int? cooldownSeconds,
   }) async {
@@ -426,6 +520,7 @@ class NotificationService {
           'title': t,
           'body': b,
           'team_ids': teamIds,
+          if (category != null) 'category': category.key,
           if (dedupeKey != null && dedupeKey.trim().isNotEmpty)
             'dedupe_key': dedupeKey.trim(),
           if (cooldownSeconds != null && cooldownSeconds > 0)

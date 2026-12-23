@@ -1,28 +1,15 @@
 /// Identifiers voor bottom-navigation tabs in [Shell].
-enum ShellTabId {
-  home,
-  teams,
-  commissies,
-  contact,
-  taken,
-  profiel,
-}
+enum ShellTabId { home, teams, commissies, taken }
 
 /// Tablabels voor gastaccounts.
-const guestShellTabIds = [
-  ShellTabId.home,
-  ShellTabId.contact,
-  ShellTabId.profiel,
-];
+const guestShellTabIds = [ShellTabId.home];
 
 /// Tablabels voor ingelogde eigen accounts.
 const ownAccountShellTabIds = [
   ShellTabId.home,
   ShellTabId.teams,
-  ShellTabId.commissies,
-  ShellTabId.contact,
   ShellTabId.taken,
-  ShellTabId.profiel,
+  ShellTabId.commissies,
 ];
 
 /// Bepaalt welke tabs zichtbaar zijn.

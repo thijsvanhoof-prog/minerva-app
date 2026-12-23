@@ -2,11 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva_app/ui/app_user_context.dart';
 import 'package:minerva_app/ui/shell_navigation.dart';
 
-TeamMembership _tm(
-  int teamId,
-  String role, {
-  String? childProfileId,
-}) {
+TeamMembership _tm(int teamId, String role, {String? childProfileId}) {
   return TeamMembership(
     teamId: teamId,
     role: role,
@@ -17,12 +13,12 @@ TeamMembership _tm(
 
 void main() {
   group('rolmatrix navigatie', () {
-    test('gastaccount → 3 tabs', () {
-      expect(shellTabIdsForUser(isGuest: true).length, 3);
+    test('gastaccount → alleen Overzicht', () {
+      expect(shellTabIdsForUser(isGuest: true).length, 1);
     });
 
-    test('eigen account → 6 tabs', () {
-      expect(shellTabIdsForUser(isGuest: false).length, 6);
+    test('eigen account → 4 hoofdtabs', () {
+      expect(shellTabIdsForUser(isGuest: false).length, 4);
     });
   });
 
@@ -91,16 +87,20 @@ void main() {
     });
 
     test('dubbele rollen andere volgorde → zelfde uitkomst', () {
-      final a = mergeTeamMembershipsByTeamId([_tm(1, 'player'), _tm(1, 'trainer')]);
-      final b = mergeTeamMembershipsByTeamId([_tm(1, 'trainer'), _tm(1, 'player')]);
+      final a = mergeTeamMembershipsByTeamId([
+        _tm(1, 'player'),
+        _tm(1, 'trainer'),
+      ]);
+      final b = mergeTeamMembershipsByTeamId([
+        _tm(1, 'trainer'),
+        _tm(1, 'player'),
+      ]);
       expect(a.single.canManageTeam, isTrue);
       expect(b.single.canManageTeam, isTrue);
     });
 
     test('ouder één kind geselecteerd', () {
-      final m = [
-        _tm(2, 'guardian', childProfileId: 'child-1'),
-      ];
+      final m = [_tm(2, 'guardian', childProfileId: 'child-1')];
       expect(
         matchAccessTeamMemberships(m, viewingAsProfileId: 'child-1').length,
         1,
@@ -117,13 +117,17 @@ void main() {
         _tm(5, 'guardian', childProfileId: 'child-2'),
       ];
       expect(
-        matchAccessTeamMemberships(m, viewingAsProfileId: 'child-1')
-            .map((t) => t.teamId),
+        matchAccessTeamMemberships(
+          m,
+          viewingAsProfileId: 'child-1',
+        ).map((t) => t.teamId),
         [2],
       );
       expect(
-        matchAccessTeamMemberships(m, viewingAsProfileId: 'child-2')
-            .map((t) => t.teamId),
+        matchAccessTeamMemberships(
+          m,
+          viewingAsProfileId: 'child-2',
+        ).map((t) => t.teamId),
         [5],
       );
     });
@@ -133,7 +137,10 @@ void main() {
         _tm(1, 'player'),
         _tm(2, 'guardian', childProfileId: 'child-1'),
       ];
-      expect(matchAccessTeamMemberships(m).map((t) => t.teamId).toList()..sort(), [1, 2]);
+      expect(
+        matchAccessTeamMemberships(m).map((t) => t.teamId).toList()..sort(),
+        [1, 2],
+      );
     });
 
     test('ouder zelf trainer en guardian kind in ander team', () {
@@ -199,10 +206,7 @@ void main() {
     });
 
     test('power admin zonder committee_members', () {
-      expect(
-        dedupeNormalizedCommitteeKeys(const []),
-        isEmpty,
-      );
+      expect(dedupeNormalizedCommitteeKeys(const []), isEmpty);
       expect(
         visibleCommitteesForCommissiesTab(
           userCommittees: const [],

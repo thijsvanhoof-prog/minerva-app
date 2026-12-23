@@ -1,18 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:minerva_app/ui/components/app_back_button.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:minerva_app/ui/app_colors.dart';
 import 'package:minerva_app/ui/app_user_context.dart';
-import 'package:minerva_app/ui/display_name_overrides.dart' show unknownUserName;
+import 'package:minerva_app/ui/display_name_overrides.dart'
+    show unknownUserName;
 import 'package:minerva_app/ui/components/glass_card.dart';
 import 'package:minerva_app/ui/components/top_message.dart';
 
 /// Global admin en committee power admin: bekijk alle accounts, wijzig gebruikersnamen en verwijder accounts.
 class AdminGebruikersnamenPage extends StatefulWidget {
-  const AdminGebruikersnamenPage({super.key});
+  final bool embedded;
+
+  const AdminGebruikersnamenPage({super.key, this.embedded = false});
 
   @override
-  State<AdminGebruikersnamenPage> createState() => _AdminGebruikersnamenPageState();
+  State<AdminGebruikersnamenPage> createState() =>
+      _AdminGebruikersnamenPageState();
 }
 
 class _ProfileDetails {
@@ -36,6 +41,7 @@ class _AdminGebruikersnamenPageState extends State<AdminGebruikersnamenPage> {
   String? _error;
   List<_ProfileRow> _profiles = const [];
   String _query = '';
+
   /// Details per profile_id (lazy geladen bij uitklappen).
   final Map<String, _ProfileDetails?> _detailsCache = {};
   final Set<String> _loadingDetails = {};
@@ -99,15 +105,13 @@ class _AdminGebruikersnamenPageState extends State<AdminGebruikersnamenPage> {
           .toString()
           .trim();
       final email = (p['email'] ?? '').toString().trim();
-      list.add(_ProfileRow(
-        id: id,
-        displayName: name,
-        email: email,
-      ));
+      list.add(_ProfileRow(id: id, displayName: name, email: email));
     }
     list.sort((a, b) {
-      final an = (a.displayName.isNotEmpty ? a.displayName : a.email).toLowerCase();
-      final bn = (b.displayName.isNotEmpty ? b.displayName : b.email).toLowerCase();
+      final an = (a.displayName.isNotEmpty ? a.displayName : a.email)
+          .toLowerCase();
+      final bn = (b.displayName.isNotEmpty ? b.displayName : b.email)
+          .toLowerCase();
       return an.compareTo(bn);
     });
 
@@ -229,7 +233,10 @@ class _AdminGebruikersnamenPageState extends State<AdminGebruikersnamenPage> {
       try {
         await _client.rpc(
           'admin_set_profile_display_name',
-          params: {'target_profile_id': profile.id, 'new_display_name': newName},
+          params: {
+            'target_profile_id': profile.id,
+            'new_display_name': newName,
+          },
         );
       } catch (_) {
         // fallback: direct update (older installs)
@@ -244,7 +251,11 @@ class _AdminGebruikersnamenPageState extends State<AdminGebruikersnamenPage> {
       await _load();
     } catch (e) {
       if (!mounted) return;
-      showTopMessage(context, 'Kon gebruikersnaam niet wijzigen: $e', isError: true);
+      showTopMessage(
+        context,
+        'Kon gebruikersnaam niet wijzigen: $e',
+        isError: true,
+      );
     }
   }
 
@@ -284,7 +295,11 @@ class _AdminGebruikersnamenPageState extends State<AdminGebruikersnamenPage> {
       await _load();
     } on PostgrestException catch (e) {
       if (!mounted) return;
-      showTopMessage(context, 'Verwijderen mislukt: ${e.message}', isError: true);
+      showTopMessage(
+        context,
+        'Verwijderen mislukt: ${e.message}',
+        isError: true,
+      );
     } catch (e) {
       if (!mounted) return;
       showTopMessage(context, 'Verwijderen mislukt: $e', isError: true);
@@ -295,74 +310,98 @@ class _AdminGebruikersnamenPageState extends State<AdminGebruikersnamenPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: RefreshIndicator(
-          color: AppColors.primary,
-          onRefresh: _load,
-          child: _loading
-            ? const Center(
-                child: CircularProgressIndicator(color: AppColors.primary),
-              )
-            : _error != null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _error!,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(color: AppColors.error),
-                          ),
-                          const SizedBox(height: 12),
-                          ElevatedButton(
-                            onPressed: _load,
-                            child: const Text('Opnieuw proberen'),
-                          ),
-                        ],
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.embedded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Text(
+                'Gebruikersnamen en accounts',
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  color: AppColors.onBackground,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          Expanded(
+            child: RefreshIndicator(
+              color: AppColors.primary,
+              onRefresh: _load,
+              child: _loading
+                  ? const Center(
+                      child: CircularProgressIndicator(
+                        color: AppColors.primary,
                       ),
-                    ),
-                  )
-                : ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: EdgeInsets.fromLTRB(
-                      16,
-                      16 + MediaQuery.paddingOf(context).top,
-                      16,
-                      16 + MediaQuery.paddingOf(context).bottom,
-                    ),
-                    children: [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: IconButton(
-                          onPressed: () => Navigator.of(context).pop(),
-                          icon: const Icon(Icons.arrow_back),
+                    )
+                  : _error != null
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _error!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: AppColors.error),
+                            ),
+                            const SizedBox(height: 12),
+                            ElevatedButton(
+                              onPressed: _load,
+                              child: const Text('Opnieuw proberen'),
+                            ),
+                          ],
                         ),
                       ),
-                      TextField(
-                        decoration: const InputDecoration(
-                          prefixIcon: Icon(Icons.search),
-                          labelText: 'Zoek op naam of e-mail',
-                        ),
-                        onChanged: (v) => setState(() => _query = v),
+                    )
+                  : ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: EdgeInsets.fromLTRB(
+                        16,
+                        widget.embedded
+                            ? 12
+                            : 16 + MediaQuery.paddingOf(context).top,
+                        16,
+                        16 + MediaQuery.paddingOf(context).bottom,
                       ),
-                      const SizedBox(height: 16),
-                      if (_filtered.isEmpty)
-                        const GlassCard(
-                          child: Padding(
-                            padding: EdgeInsets.all(16),
-                            child: Text(
-                              'Geen gebruikers gevonden.',
-                              style: TextStyle(color: AppColors.textSecondary),
+                      children: [
+                        if (!widget.embedded)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: AppBackButton(
+                              onPressed: () => Navigator.of(context).pop(),
                             ),
                           ),
-                        )
-                      else
-                        ..._filtered.map(_buildAccordionTile),
-                    ],
-                  ),
-                ),
-              );
+                        TextField(
+                          decoration: const InputDecoration(
+                            prefixIcon: Icon(Icons.search),
+                            labelText: 'Zoek op naam of e-mail',
+                          ),
+                          onChanged: (v) => setState(() => _query = v),
+                        ),
+                        const SizedBox(height: 16),
+                        if (_filtered.isEmpty)
+                          const GlassCard(
+                            child: Padding(
+                              padding: EdgeInsets.all(16),
+                              child: Text(
+                                'Geen gebruikers gevonden.',
+                                style: TextStyle(
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          )
+                        else
+                          ..._filtered.map(_buildAccordionTile),
+                      ],
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildAccordionTile(_ProfileRow p) {
@@ -389,15 +428,17 @@ class _AdminGebruikersnamenPageState extends State<AdminGebruikersnamenPage> {
                 fontWeight: FontWeight.w600,
               ),
             ),
-            subtitle: isExpanded ? null : (p.email.isNotEmpty
-                ? Text(
-                    p.email,
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 13,
-                    ),
-                  )
-                : null),
+            subtitle: isExpanded
+                ? null
+                : (p.email.isNotEmpty
+                      ? Text(
+                          p.email,
+                          style: const TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 13,
+                          ),
+                        )
+                      : null),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -445,23 +486,35 @@ class _AdminGebruikersnamenPageState extends State<AdminGebruikersnamenPage> {
                         ),
                       )
                     : details == null
-                        ? const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 8),
-                            child: Text(
-                              'Kon gegevens niet laden.',
-                              style: TextStyle(color: AppColors.textSecondary),
-                            ),
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              _detailRow(Icons.email_outlined, 'E-mail', details.email),
-                              const SizedBox(height: 10),
-                              _detailRow(Icons.groups_outlined, 'Teams & rollen', details.teamsText),
-                              const SizedBox(height: 10),
-                              _detailRow(Icons.workspaces_outlined, 'Commissies', details.committeesText),
-                            ],
+                    ? const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Text(
+                          'Kon gegevens niet laden.',
+                          style: TextStyle(color: AppColors.textSecondary),
+                        ),
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _detailRow(
+                            Icons.email_outlined,
+                            'E-mail',
+                            details.email,
                           ),
+                          const SizedBox(height: 10),
+                          _detailRow(
+                            Icons.groups_outlined,
+                            'Teams & rollen',
+                            details.teamsText,
+                          ),
+                          const SizedBox(height: 10),
+                          _detailRow(
+                            Icons.workspaces_outlined,
+                            'Commissies',
+                            details.committeesText,
+                          ),
+                        ],
+                      ),
               ),
             ],
           ),
